@@ -1,6 +1,5 @@
+use aperture::{iris, key, Application, Config, Frame, Input, Style, TextBuf};
 use clap::Parser;
-use iris::{Application, Config};
-use lens::{Frame, Input, Style, TextBuf};
 use sigil_client::SigilSyncClient;
 
 /// Interactive graphical credential prompter for Sigil vault.
@@ -21,11 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .app_id("org.sigil.Prompter")?
         .size(420, 260);
 
-    Application::run(
-        config,
-        move |frame, input| state.build(frame, input),
-        None::<fn(iris::PaintHost)>,
-    )?;
+    Application::run(config, move |frame, input| state.build(frame, input))?;
 
     Ok(())
 }
@@ -74,11 +69,11 @@ impl PrompterState {
             if !ev.pressed {
                 continue;
             }
-            if ev.key == lens::key::ESCAPE {
+            if ev.key == key::ESCAPE {
                 iris::window_close();
                 return;
             }
-            if ev.key == lens::key::RETURN {
+            if ev.key == key::RETURN {
                 self.submit();
                 return;
             }

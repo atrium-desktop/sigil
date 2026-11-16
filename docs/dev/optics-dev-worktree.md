@@ -105,12 +105,14 @@ without dirtying version control:
 
 ```toml
 [patch."https://github.com/ming2k/optics"]
-iris = { path = "../optics/bindings/iris-rs/crates/iris" }
-iris-sys = { path = "../optics/bindings/iris-rs/crates/iris-sys" }
-lens = { path = "../optics/bindings/lens-rs/crates/lens" }
-lens-sys = { path = "../optics/bindings/lens-rs/crates/lens-sys" }
-flux = { path = "../optics/bindings/flux-rs/crates/flux" }
-flux-sys = { path = "../optics/bindings/flux-rs/crates/flux-sys" }
+aperture = { path = "../optics/bindings/crates/aperture" }
+aperture-sys = { path = "../optics/bindings/crates/aperture-sys" }
+iris = { path = "../optics/bindings/crates/iris" }
+iris-sys = { path = "../optics/bindings/crates/iris-sys" }
+lens = { path = "../optics/bindings/crates/lens" }
+lens-sys = { path = "../optics/bindings/crates/lens-sys" }
+flux = { path = "../optics/bindings/crates/flux" }
+flux-sys = { path = "../optics/bindings/crates/flux-sys" }
 ```
 
 This configuration achieves two things:

@@ -83,6 +83,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "aperture"
+version = "0.0.80"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.80#e4304a56d1cbf89a3381b0ff0061da6a04f0cbf8"
+dependencies = [
+ "aperture-sys",
+ "flux",
+ "iris",
+ "lens",
+]
+
+[[package]]
+name = "aperture-sys"
+version = "0.0.80"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.80#e4304a56d1cbf89a3381b0ff0061da6a04f0cbf8"
+dependencies = [
+ "bindgen",
+ "flux-sys",
+ "iris-sys",
+ "lens-sys",
+ "pkg-config",
+]
+
+[[package]]
 name = "argon2"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -581,16 +604,16 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "flux"
-version = "0.0.66"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.66#c5ac994387f1728cbf715a50d1f5ce4d7d05627f"
+version = "0.0.80"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.80#e4304a56d1cbf89a3381b0ff0061da6a04f0cbf8"
 dependencies = [
  "flux-sys",
 ]
 
 [[package]]
 name = "flux-sys"
-version = "0.0.66"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.66#c5ac994387f1728cbf715a50d1f5ce4d7d05627f"
+version = "0.0.80"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.80#e4304a56d1cbf89a3381b0ff0061da6a04f0cbf8"
 dependencies = [
  "bindgen",
  "pkg-config",
@@ -753,23 +776,19 @@ dependencies = [
 
 [[package]]
 name = "iris"
-version = "0.0.66"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.66#c5ac994387f1728cbf715a50d1f5ce4d7d05627f"
+version = "0.0.80"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.80#e4304a56d1cbf89a3381b0ff0061da6a04f0cbf8"
 dependencies = [
- "flux",
  "iris-sys",
- "lens",
- "lens-sys",
 ]
 
 [[package]]
 name = "iris-sys"
-version = "0.0.66"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.66#c5ac994387f1728cbf715a50d1f5ce4d7d05627f"
+version = "0.0.80"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.80#e4304a56d1cbf89a3381b0ff0061da6a04f0cbf8"
 dependencies = [
  "bindgen",
  "flux-sys",
- "lens-sys",
  "pkg-config",
 ]
 
@@ -813,8 +832,8 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 
 [[package]]
 name = "lens"
-version = "0.0.66"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.66#c5ac994387f1728cbf715a50d1f5ce4d7d05627f"
+version = "0.0.80"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.80#e4304a56d1cbf89a3381b0ff0061da6a04f0cbf8"
 dependencies = [
  "flux",
  "lens-sys",
@@ -822,8 +841,8 @@ dependencies = [
 
 [[package]]
 name = "lens-sys"
-version = "0.0.66"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.66#c5ac994387f1728cbf715a50d1f5ce4d7d05627f"
+version = "0.0.80"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.80#e4304a56d1cbf89a3381b0ff0061da6a04f0cbf8"
 dependencies = [
  "bindgen",
  "flux-sys",
@@ -1337,7 +1356,7 @@ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "sigil"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "clap",
  "directories",
@@ -1362,7 +1381,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-client"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "libc",
  "sigil-crypto",
@@ -1379,7 +1398,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-crypto"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -1396,7 +1415,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-dbus-secrets"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "aes",
  "cbc",
@@ -1418,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-ipc"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "libc",
  "serde",
@@ -1431,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-ipc-server"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "libc",
  "sigil-client",
@@ -1446,7 +1465,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-pam"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "libc",
  "pamsm",
@@ -1457,21 +1476,17 @@ dependencies = [
 
 [[package]]
 name = "sigil-prompter"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
+ "aperture",
  "clap",
- "flux",
- "flux-sys",
- "iris",
- "lens",
- "lens-sys",
  "sigil-client",
  "sigil-types",
 ]
 
 [[package]]
 name = "sigil-types"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "serde",
  "zeroize",
@@ -1479,7 +1494,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-vault"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "libc",
  "rand",

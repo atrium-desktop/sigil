@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.4.1] - 2026-11-16
 
 ### Build
 - Adopted Optics `v0.0.80`: relocated binding paths under `bindings/crates/`, switched `sigil-prompter` to the new `aperture` application shell, and refreshed the local patch template and worktree documentation.

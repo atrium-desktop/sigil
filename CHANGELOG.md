@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.4.2] - 2026-11-26
+
+### Build
+- Adopted Optics `v0.0.87`: migrated `sigil-prompter` from `aperture` (`v0.0.80`) to `optics-app` (`window`), enabled `features = ["static"]` by default for canonical and production builds (zero runtime `liboptics_*.so` dependency), and updated `build.rs` to relay `DEP_OPTICS_APP_RS_RPATHS` only in shared link mode.
+- Replaced Cargo `[patch]` overrides in `.cargo/optics-local.toml` with environment-resolved Optics discovery (`OPTICS_SOURCE_DIR`, `OPTICS_BUILD_DIR`, `OPTICS_DYNAMIC = "1"`), unifying `main` and `dev` on a single canonical `Cargo.lock` and updating `.githooks/pre-commit` to validate `cargo metadata --locked`.
+- Added `scripts/check-optics-link.sh` ELF link-mode verification gate and wired pinned Optics `v0.0.87` builds and static/shared link checks into CI and release workflows.
+
+### Documentation
+- Renamed and updated local Optics development (`docs/dev/optics-local-development.md`), packaging (`docs/how-to/packaging-guide.md`), and RFC lifecycle standards (`docs/dev/standards/rfc.md`).
+
 ## [1.4.1] - 2026-11-16
 
 ### Build

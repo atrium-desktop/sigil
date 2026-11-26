@@ -136,9 +136,13 @@ cargo check --locked --workspace
 cargo tree -i optics-app
 
 # Full locked verification. Omit OPTICS_* when matching Optics is installed
-# system-wide; otherwise point at the sibling build:
-OPTICS_SOURCE_DIR=../optics OPTICS_BUILD_DIR=../optics/build cargo test --locked --workspace
-OPTICS_DYNAMIC=0 OPTICS_SOURCE_DIR=../optics OPTICS_BUILD_DIR=../optics/build \
+# system-wide; otherwise point at the sibling build with absolute paths
+# (Cargo runs git-dependency build scripts from its checkout dir, not $PWD):
+OPTICS_SOURCE_DIR="$(realpath ../optics)" \
+OPTICS_BUILD_DIR="$(realpath ../optics/build)" \
+  cargo test --locked --workspace
+OPTICS_SOURCE_DIR="$(realpath ../optics)" \
+OPTICS_BUILD_DIR="$(realpath ../optics/build)" \
   cargo build --locked --release --workspace
 scripts/check-optics-link.sh --expect static target/release/sigil-prompter
 

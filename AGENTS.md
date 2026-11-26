@@ -33,4 +33,4 @@ Do not guess repository rules or rely on stale assumptions. Consult authoritativ
 - Testing Strategy & Execution: `docs/dev/testing.md`
 - Acceptance Validation Runbook: `docs/dev/acceptance.md`
 - Coding & Sensitive Data Conventions: `docs/dev/conventions.md`
-- Companion Optics Worktree: `docs/dev/optics-dev-worktree.md`
+- Local Optics Development: `docs/dev/optics-local-development.md`

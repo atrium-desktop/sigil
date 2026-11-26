@@ -7,5 +7,5 @@ license.workspace = true
 [dependencies]
 sigil-types = { path = "../sigil-types" }
 sigil-client = { path = "../sigil-client", default-features = false, features = ["sync"] }
-aperture = { workspace = true }
+optics-app = { workspace = true }
 clap = { workspace = true }

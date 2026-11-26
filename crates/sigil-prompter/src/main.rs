@@ -1,5 +1,5 @@
-use aperture::{iris, key, Application, Config, Frame, Input, Style, TextBuf};
 use clap::Parser;
+use optics_app::{key, window, Application, Config, Frame, Input, Style, TextBuf};
 use sigil_client::SigilSyncClient;
 
 /// Interactive graphical credential prompter for Sigil vault.
@@ -50,7 +50,7 @@ impl PrompterState {
             std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
             match res {
                 Ok(_) => {
-                    iris::window_close();
+                    window::window_close();
                 }
                 Err(UnlockError::Desynced) => {
                     self.error_message =
@@ -70,7 +70,7 @@ impl PrompterState {
                 continue;
             }
             if ev.key == key::ESCAPE {
-                iris::window_close();
+                window::window_close();
                 return;
             }
             if ev.key == key::RETURN {
@@ -125,7 +125,7 @@ impl PrompterState {
             });
 
         if trigger_cancel {
-            iris::window_close();
+            window::window_close();
         } else if trigger_submit {
             self.submit();
         }

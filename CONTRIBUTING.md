@@ -13,7 +13,7 @@ For security vulnerabilities, do **not** open a public issue. Contact the mainta
 
 See [docs/dev/setup.md](docs/dev/setup.md) for environment setup and dependencies,
 [docs/dev/development.md](docs/dev/development.md) for build instructions and debugging tools,
-[docs/dev/optics-dev-worktree.md](docs/dev/optics-dev-worktree.md) for the linked Git worktree development workflow,
+[docs/dev/optics-local-development.md](docs/dev/optics-local-development.md) for developing against a local Optics checkout,
 and [docs/dev/standards/README.md](docs/dev/standards/README.md) for engineering standards.
 
 ## Submitting a Pull Request

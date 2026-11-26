@@ -8,25 +8,83 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+  # The pinned Optics version. Keep this in lockstep with Cargo.toml.
+  OPTICS_TAG: v0.0.87
+
 jobs:
   build-release:
     name: Build & Release Binary
     runs-on: ubuntu-latest
+    env:
+      OPTICS_SOURCE_DIR: ${{ github.workspace }}/optics
+      OPTICS_BUILD_DIR: ${{ github.workspace }}/optics/build
+      # bindgen must use the same C23-capable Clang that built Optics.
+      LIBCLANG_PATH: /usr/lib/llvm-19/lib
+      CLANG_PATH: /usr/bin/clang-19
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Optics tag matches the workflow pin
+        run: |
+          pinned=$(sed -n 's/.*tag = "\(v[^"]*\)".*/\1/p' Cargo.toml | sort -u)
+          test "$pinned" = "$OPTICS_TAG" || {
+            echo "Cargo.toml pins $pinned but OPTICS_TAG is $OPTICS_TAG" >&2
+            exit 1
+          }
+
+      - name: Checkout pinned Optics
+        uses: actions/checkout@v4
+        with:
+          repository: ming2k/optics
+          ref: ${{ env.OPTICS_TAG }}
+          path: optics
+          token: ${{ secrets.OPTICS_READ_TOKEN || github.token }}
+
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             libdbus-1-dev \
             libpam0g-dev \
             libvulkan-dev \
             libwayland-dev \
+            wayland-protocols \
             libxkbcommon-dev \
-            libclang-dev \
-            pkg-config
+            libfontconfig-dev \
+            libfreetype-dev \
+            libharfbuzz-dev \
+            libfribidi-dev \
+            libglib2.0-dev \
+            libsystemd-dev \
+            libpng-dev \
+            libjpeg-dev \
+            meson \
+            ninja-build \
+            pkg-config \
+            binutils \
+            wget \
+            gnupg \
+            lsb-release \
+            software-properties-common
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 19
+          sudo apt-get install -y --no-install-recommends clang-19 libclang-19-dev
+
+      - name: Build pinned Optics C stack
+        env:
+          CC: clang-19
+          CXX: clang++-19
+        run: |
+          meson setup optics/build optics \
+            -Dtests=false \
+            -Dexamples=false \
+            -Dbuildtype=release \
+            -Ddefault_library=both
+          meson compile -C optics/build
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -34,8 +92,10 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Build release binaries
-        run: cargo build --workspace --release
+      - name: Build release binaries (static Optics)
+        run: |
+          cargo build --locked --workspace --release
+          scripts/check-optics-link.sh --expect static target/release/sigil-prompter
 
       - name: Package artifacts
         run: |

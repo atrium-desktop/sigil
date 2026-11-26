@@ -13,7 +13,7 @@ Welcome to the `sigil` developer and contributor documentation. This section for
 | **[Testing Guide](testing.md)** | Automated test pyramid, unit/integration tiers, and cargo test execution. |
 | **[Acceptance Testing](acceptance.md)** | End-to-end human and system verification procedures for user journeys and releases. |
 | **[Coding Conventions](conventions.md)** | Rust style, cross-layer error handling, concurrency rules, and zeroize-on-drop requirements. |
-| **[Optics Worktree Workflow](optics-dev-worktree.md)** | Dual Git worktree workflow when developing alongside companion UI engine Optics. |
+| **[Local Optics Development](optics-local-development.md)** | Developing against a local sibling Optics checkout (via a linked Git worktree). |
 
 ---
 

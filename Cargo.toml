@@ -41,7 +41,22 @@ hkdf = "0.12"
 hmac = "0.12"
 num-bigint = { version = "0.4", features = ["rand"] }
 num-traits = "0.2"
-aperture = { git = "https://github.com/ming2k/optics", tag = "v0.0.80" }
+# Optics stack official Rust bindings. Canonical and production builds
+# statically link the Optics archives by default via the `static` Cargo feature
+# so shipped `sigil-prompter` binaries carry no runtime dependency on a pre-1.0
+# Optics SONAME (`scripts/check-optics-link.sh --expect static`). System
+# libraries (libc, Vulkan loader, Wayland client, font stack, libsystemd) stay
+# dynamically linked in all modes.
+#
+# A linked development worktree copies `.cargo/optics-local.toml` to
+# `.cargo/config.toml`. That file points the `-sys` build scripts at a sibling
+# `../optics` source/build tree through `OPTICS_SOURCE_DIR` / `OPTICS_BUILD_DIR`
+# and sets `[env] OPTICS_DYNAMIC = "1"` for fast shared-library iteration; it
+# never patches the Cargo graph, so the committed canonical `Cargo.lock` is
+# valid in every worktree. Downstream packagers that explicitly prefer shared
+# system libraries can set `OPTICS_DYNAMIC=1` in the build environment. See
+# docs/dev/optics-local-development.md.
+optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.87", features = ["static"] }
 libc = "0.2"
 clap = { version = "4.5", features = ["derive", "env"] }
 

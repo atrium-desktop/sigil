@@ -7,25 +7,91 @@ on:
   pull_request:
     branches: [ main ]
 
+env:
+  CARGO_TERM_COLOR: always
+  # The pinned Optics version. Keep this in lockstep with Cargo.toml.
+  OPTICS_TAG: v0.0.87
+
 jobs:
   check-and-test:
     name: Lint, Test & Build
     runs-on: ubuntu-latest
+    env:
+      OPTICS_SOURCE_DIR: ${{ github.workspace }}/optics
+      OPTICS_BUILD_DIR: ${{ github.workspace }}/optics/build
+      # Tests exercise the shared branch (fast, no relink after a C change).
+      # The release link-mode gate below flips this to 0 and verifies the archives.
+      OPTICS_DYNAMIC: "1"
+      # bindgen must use the same C23-capable Clang that built Optics.
+      LIBCLANG_PATH: /usr/lib/llvm-19/lib
+      CLANG_PATH: /usr/bin/clang-19
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # The CI checkout of Optics must be the same tag the manifest resolves.
+      - name: Optics tag matches the workflow pin
+        run: |
+          pinned=$(sed -n 's/.*tag = "\(v[^"]*\)".*/\1/p' Cargo.toml | sort -u)
+          test "$pinned" = "$OPTICS_TAG" || {
+            echo "Cargo.toml pins $pinned but OPTICS_TAG is $OPTICS_TAG" >&2
+            exit 1
+          }
+
+      # The committed Cargo.lock resolves the pinned Optics Git tag. CI checks
+      # the same tag out beside the workspace and points the -sys build scripts
+      # at its Meson tree; no Cargo [patch] is involved.
+      - name: Checkout pinned Optics
+        uses: actions/checkout@v4
+        with:
+          repository: ming2k/optics
+          ref: ${{ env.OPTICS_TAG }}
+          path: optics
+          token: ${{ secrets.OPTICS_READ_TOKEN || github.token }}
+
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             libdbus-1-dev \
             libpam0g-dev \
             libvulkan-dev \
             libwayland-dev \
+            wayland-protocols \
             libxkbcommon-dev \
-            libclang-dev \
-            pkg-config
+            libfontconfig-dev \
+            libfreetype-dev \
+            libharfbuzz-dev \
+            libfribidi-dev \
+            libglib2.0-dev \
+            libsystemd-dev \
+            libpng-dev \
+            libjpeg-dev \
+            meson \
+            ninja-build \
+            pkg-config \
+            binutils \
+            wget \
+            gnupg \
+            lsb-release \
+            software-properties-common
+          # Optics v0.0.87 requires a C23 compiler with #embed (Clang >= 19).
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 19
+          sudo apt-get install -y --no-install-recommends clang-19 libclang-19-dev
+
+      - name: Build pinned Optics C stack
+        env:
+          CC: clang-19
+          CXX: clang++-19
+        run: |
+          meson setup optics/build optics \
+            -Dtests=false \
+            -Dexamples=false \
+            -Dbuildtype=release \
+            -Ddefault_library=both
+          meson compile -C optics/build
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -39,10 +105,26 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run Clippy linter
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run tests
-        run: cargo test --workspace --verbose
+        run: cargo test --locked --workspace --verbose
+
+      - name: Verify production static Optics link mode
+        env:
+          OPTICS_DYNAMIC: "0"
+        run: |
+          cargo build --locked --release -p sigil-prompter
+          scripts/check-optics-link.sh --expect static target/release/sigil-prompter
+          strip --strip-debug target/release/sigil-prompter
+          scripts/check-optics-link.sh --expect static target/release/sigil-prompter
+
+      - name: Verify shared Optics link mode
+        run: |
+          cargo build --locked --release -p sigil-prompter
+          scripts/check-optics-link.sh --expect dynamic target/release/sigil-prompter
 
       - name: Build workspace
-        run: cargo build --workspace --verbose
+        env:
+          OPTICS_DYNAMIC: "0"
+        run: cargo build --locked --workspace --verbose

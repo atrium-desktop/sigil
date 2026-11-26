@@ -1,10 +1,31 @@
-# Local-only source patches for cross-repository development.
-[patch."https://github.com/ming2k/optics"]
-aperture = { path = "../optics/bindings/crates/aperture" }
-aperture-sys = { path = "../optics/bindings/crates/aperture-sys" }
-flux = { path = "../optics/bindings/crates/flux" }
-flux-sys = { path = "../optics/bindings/crates/flux-sys" }
-lens = { path = "../optics/bindings/crates/lens" }
-lens-sys = { path = "../optics/bindings/crates/lens-sys" }
-iris = { path = "../optics/bindings/crates/iris" }
-iris-sys = { path = "../optics/bindings/crates/iris-sys" }
+# Local-only Optics checkout discovery for cross-repository development.
+#
+# Enable this file only in a linked Sigil worktree:
+#   cp .cargo/optics-local.toml .cargo/config.toml
+#   git config core.hooksPath .githooks
+#
+# This file deliberately does NOT patch Cargo manifests. The committed
+# Cargo.lock always resolves the tagged Optics Git sources, so canonical CI and
+# local development share one lockfile and one dependency graph. The
+# `-sys` build scripts locate the sibling Meson tree through the environment
+# variables below; OPTICS_DYNAMIC=1 selects the shared objects for fast
+# iteration without relinking Rust after C or shader edits.
+#
+# The paths are relative to the workspace root (the directory containing
+# `.cargo/`). Keep the sibling layout:
+#
+#   projects/
+#   ├── sigil-dev/  ← this worktree
+#   └── optics/     ← source checkout with build/meson-uninstalled
+#
+# Add local build/toolchain overrides (`build.rustc-wrapper`, target linker)
+# alongside these variables if your environment uses them; they are not part of
+# the Optics discovery contract.
+[env]
+OPTICS_SOURCE_DIR = { value = "../optics", relative = true }
+OPTICS_BUILD_DIR = { value = "../optics/build", relative = true }
+# Override the workspace's default `static` Optics feature during local
+# iteration so C and shader changes in `../optics/build` take effect via rpath
+# without relinking Rust. Pass `OPTICS_DYNAMIC=0` in the shell to verify the
+# production static link on demand (`scripts/check-optics-link.sh --expect static`).
+OPTICS_DYNAMIC = "1"

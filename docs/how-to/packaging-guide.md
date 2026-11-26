@@ -24,11 +24,12 @@ Under the modern zero-friction envelope architecture (ADR-0002), `sigil` operate
 ## 2. Dependencies
 
 ### Build Dependencies
-- Rust toolchain >= 1.80 (`cargo`, `rustc`)
-- C compiler (`gcc` or `clang`)
+- Rust toolchain >= 1.85 (`cargo`, `rustc` — raised by Optics Rust 2024 bindings)
+- C23 compiler (`clang >= 19` for Optics `#embed`)
 - PAM development headers (`pam-devel` on Fedora/Arch; `libpam0g-dev` on Debian/Ubuntu)
-- `pkg-config`
-- Wayland / Vulkan client libraries (for `sigil-prompter` native rendering via Optics)
+- `pkg-config`, `meson`, `ninja`
+- Wayland / Vulkan / font / systemd client development libraries (for `sigil-prompter` static Optics linking; see `.github/workflows/release.yml`)
+- Optics (`liboptics_*.a` archives for canonical static builds, or set `OPTICS_DYNAMIC=1` to link system shared libraries)
 
 ### Runtime Dependencies
 - Linux PAM (`pam`)
@@ -254,3 +255,4 @@ in {
 2. [ ] Binary permissions are `0755` and PAM module permissions are `0755`.
 3. [ ] D-Bus service triggers activation on `org.freedesktop.secrets`.
 4. [ ] Legacy `gnome-keyring` conflicts are handled cleanly.
+5. [ ] `scripts/check-optics-link.sh --expect static target/release/sigil-prompter` passes (unless packaging deliberately sets `OPTICS_DYNAMIC=1` against a system-installed matching Optics release).

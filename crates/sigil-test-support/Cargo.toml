@@ -1,0 +1,26 @@
+[package]
+name = "sigil-test-support"
+version.workspace = true
+edition = "2021"
+authors = ["Sigil Project"]
+description = "Shared dev-only test infrastructure for Sigil unit, integration, and end-to-end tests"
+license.workspace = true
+publish = false
+
+# Dev-only crate: it sits outside the concentric production layers (ADR-0006)
+# and must only ever appear under `[dev-dependencies]` or in the root `tests/` framework (`sigil-tests`).
+# It depends on no Sigil crate so any layer may use it without a cycle.
+
+[features]
+default = []
+# Async polling helpers (`poll::wait_for_path_async`).
+async = ["dep:tokio"]
+
+[dependencies]
+libc = { workspace = true }
+tempfile = "3"
+tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
+tokio = { workspace = true, features = ["time"], optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

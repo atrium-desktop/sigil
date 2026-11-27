@@ -42,6 +42,9 @@ pub struct Prompt {
     pub target_objects: Vec<OwnedObjectPath>,
     pub service: SigilService,
     pub dismissed: Arc<AtomicBool>,
+    /// Native IPC socket path injected as `SIGIL_SOCKET_PATH` when spawning
+    /// `sigil-prompter` so custom `--socket-path` daemons receive the unlock.
+    pub socket_path: Option<PathBuf>,
 }
 
 #[interface(name = "org.freedesktop.Secret.Prompt")]
@@ -55,6 +58,7 @@ impl Prompt {
         let target_objects = self.target_objects.clone();
         let service = self.service.clone();
         let dismissed = self.dismissed.clone();
+        let socket_path = self.socket_path.clone();
         let conn = conn.clone();
         let win_id = window_id.to_string();
 
@@ -106,6 +110,10 @@ impl Prompt {
                 Some(ref bin) => {
                     info!("Spawning credential prompter at {:?}", bin);
                     let mut cmd = tokio::process::Command::new(bin);
+                    cmd.kill_on_drop(true);
+                    if let Some(ref sock) = socket_path {
+                        cmd.env("SIGIL_SOCKET_PATH", sock);
+                    }
                     if !win_id.is_empty() {
                         cmd.env("WINDOW_ID", &win_id);
                     }
@@ -231,6 +239,7 @@ pub async fn create_dynamic_prompt(
     conn: &zbus::Connection,
     service: SigilService,
     target_objects: Vec<OwnedObjectPath>,
+    socket_path: Option<PathBuf>,
 ) -> zbus::fdo::Result<OwnedObjectPath> {
     let mut rng = OsRng;
     let prompt_id = format!("p_{}", rng.next_u64());
@@ -243,6 +252,7 @@ pub async fn create_dynamic_prompt(
         target_objects,
         service,
         dismissed: Arc::new(AtomicBool::new(false)),
+        socket_path,
     };
 
     conn.object_server()

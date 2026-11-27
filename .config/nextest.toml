@@ -1,0 +1,53 @@
+# Nextest configuration for the Sigil workspace (docs/dev/testing.md).
+#
+# Nextest is the supported runner: one process per test, so a hung test can
+# be killed in isolation and never leaves a sibling test's state behind.
+
+experimental = ["setup-scripts"]
+
+[profile.default]
+# Hard kill for hangs. A test that spins (or deadlocks) is reported as SLOW at
+# 15s and terminated at 30s, instead of running at 100% CPU for hours after
+# its parent `cargo test` was interrupted (postmortem 2026-11-27).
+slow-timeout = { period = "15s", terminate-after = 2 }
+# Kill hung *leaked* children too: nextest waits this long for a test's
+# process group to drain before reporting it as LEAK.
+leak-timeout = "500ms"
+retries = 0
+fail-fast = false
+
+[profile.ci]
+slow-timeout = { period = "30s", terminate-after = 2 }
+leak-timeout = "1s"
+retries = 1
+fail-fast = false
+failure-output = "immediate-final"
+final-status-level = "slow"
+
+[test-groups]
+# Tests that spawn the full daemon (private dbus-daemon + sigil binary) are
+# heavier; bound their parallelism so CPU-idle assertions stay meaningful.
+daemon = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = 'package(sigil-tests) and binary(e2e)'
+test-group = 'daemon'
+
+[[profile.ci.overrides]]
+filter = 'package(sigil-tests) and binary(e2e)'
+test-group = 'daemon'
+
+[scripts.setup.daemon-binary]
+# The e2e suite spawns the production `sigil` binary. Cargo does not build
+# another package's binaries for `cargo nextest run`, and a test must never
+# run `cargo build` itself (the runner holds the target-directory lock, so a
+# nested build would block until the test timeout). Build it once up front.
+command = "cargo build -p sigil --bin sigil"
+
+[[profile.default.scripts]]
+filter = 'package(sigil-tests) and binary(e2e)'
+setup = "daemon-binary"
+
+[[profile.ci.scripts]]
+filter = 'package(sigil-tests) and binary(e2e)'
+setup = "daemon-binary"

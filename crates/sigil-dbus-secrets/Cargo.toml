@@ -10,6 +10,7 @@ license.workspace = true
 sigil-types = { path = "../sigil-types" }
 sigil-vault = { path = "../sigil-vault" }
 zbus = { workspace = true }
+futures-util = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time"] }
 serde = { workspace = true, features = ["derive"] }
 zeroize = { workspace = true, features = ["derive"] }
@@ -22,6 +23,3 @@ hkdf = { workspace = true }
 sha2 = { workspace = true }
 num-bigint = { workspace = true }
 num-traits = { workspace = true }
-
-[dev-dependencies]
-futures-util = { workspace = true }

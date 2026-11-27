@@ -6,6 +6,8 @@
 //! duplicate item. Clients such as gh's go-keyring then accumulated stale
 //! copies of the same credential.
 
+use sigil_test_support::TestDir;
+use sigil_tests::{begin, private_bus};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -16,16 +18,13 @@ use zbus::zvariant::{OwnedObjectPath, Value};
 
 #[tokio::test]
 async fn create_item_with_replace_keeps_a_single_item() {
-    let dir = std::env::temp_dir().join(format!(
-        "sigil_create_item_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let _t =
+        begin("secret_service::create_item_replace::create_item_with_replace_keeps_a_single_item");
+    let Some(bus) = private_bus() else {
+        return;
+    };
+    let scratch = TestDir::new("create-item-replace");
+    let dir = scratch.path().to_path_buf();
 
     let service = SigilService::new(FileVaultStore::new(dir.clone()));
     service.unlock_with_password("test-password").await.unwrap();
@@ -46,7 +45,7 @@ async fn create_item_with_replace_keeps_a_single_item() {
 
     let name = format!("com.example.SigilCreateItemTest{}", std::process::id());
     let path = "/org/freedesktop/secrets/collection/login";
-    let conn = zbus::connection::Builder::session()
+    let conn = zbus::connection::Builder::address(bus.address())
         .unwrap()
         .name(name.clone())
         .unwrap()
@@ -94,6 +93,4 @@ async fn create_item_with_replace_keeps_a_single_item() {
         1,
         "CreateItem with replace=true must not create duplicate items"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }

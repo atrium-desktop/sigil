@@ -1,9 +1,19 @@
 use crate::error::{IpcError, IpcResult};
 use std::os::unix::io::AsRawFd;
+use std::path::PathBuf;
 
-/// Checks that the peer connected to the Unix socket belongs to the same UID.
+/// Kernel-authenticated Unix domain socket peer identity (`SO_PEERCRED`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeerCredentials {
+    pub pid: i32,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+/// Checks that the peer connected to the Unix socket belongs to the same UID
+/// (or root, for PAM / display managers), returning the verified credentials.
 #[cfg(target_os = "linux")]
-pub fn check_peer_credentials<S: AsRawFd>(stream: &S) -> IpcResult<()> {
+pub fn check_peer_credentials<S: AsRawFd>(stream: &S) -> IpcResult<PeerCredentials> {
     let fd = stream.as_raw_fd();
     let mut ucred = libc::ucred {
         pid: 0,
@@ -40,10 +50,33 @@ pub fn check_peer_credentials<S: AsRawFd>(stream: &S) -> IpcResult<()> {
         )));
     }
 
-    Ok(())
+    Ok(PeerCredentials {
+        pid: ucred.pid,
+        uid: ucred.uid,
+        gid: ucred.gid,
+    })
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn check_peer_credentials<S: AsRawFd>(_stream: &S) -> IpcResult<()> {
-    Ok(())
+pub fn check_peer_credentials<S: AsRawFd>(_stream: &S) -> IpcResult<PeerCredentials> {
+    Ok(PeerCredentials {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    })
+}
+
+/// Resolves the canonical executable path of a peer process via `/proc/<pid>/exe`.
+/// Returns `None` if the process has exited or `/proc` is inaccessible.
+#[cfg(target_os = "linux")]
+pub fn peer_executable_path(pid: i32) -> Option<PathBuf> {
+    if pid <= 0 {
+        return None;
+    }
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn peer_executable_path(_pid: i32) -> Option<PathBuf> {
+    None
 }

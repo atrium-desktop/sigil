@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-pub use sigil_types::{LockState, PromptResponse, SecretBytes};
+pub use sigil_types::{LockState, SecretBytes, SecretString};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IpcRequest {
@@ -15,21 +15,21 @@ pub enum IpcRequest {
     Lock,
     /// Unlock the vault using a password provided over IPC (e.g. from PAM or prompter).
     /// If the vault is uninitialized, performs zero-touch automated provisioning.
-    UnlockWithPassword { password: String },
+    UnlockWithPassword { password: SecretString },
     /// Rotate the primary password slot (Slot 0) when the user modifies their OS password.
     RotateSlotPassword {
-        old_password: String,
-        new_password: String,
+        old_password: SecretString,
+        new_password: SecretString,
     },
     /// Self-healing re-synchronization invoked after an out-of-band/admin password reset.
     RecoverAndSyncWithCurrentPassword {
-        recovery_secret: String,
-        new_system_password: String,
+        recovery_secret: SecretString,
+        new_system_password: SecretString,
     },
     /// Enrolls an emergency recovery key into Slot 1 while the vault is unlocked.
-    EnrollRecoveryKey { recovery_key: String },
+    EnrollRecoveryKey { recovery_key: SecretString },
     /// Unlocks the vault using the emergency recovery key from Slot 1.
-    UnlockWithRecoveryKey { recovery_key: String },
+    UnlockWithRecoveryKey { recovery_key: SecretString },
     /// Ping the daemon to test connectivity
     Ping,
 }
@@ -48,7 +48,7 @@ pub enum IpcResponse {
     Desynced,
     /// Operation cancelled by user or timeout
     Cancelled,
-    /// Access denied (caller UID mismatch or permission issue)
+    /// Access denied (caller UID mismatch or unauthorized peer policy)
     AccessDenied(String),
     /// Internal error or invalid argument
     Error(String),

@@ -10,6 +10,10 @@ members = [
     "crates/sigil",
     "crates/sigil-prompter",
     "crates/sigil-pam",
+    # Dev-only test infrastructure (never a production dependency).
+    # `tests/` is the single workspace-root exception to the crates/* layout.
+    "crates/sigil-test-support",
+    "tests",
 ]
 resolver = "2"
 
@@ -49,14 +53,20 @@ num-traits = "0.2"
 # dynamically linked in all modes.
 #
 # A linked development worktree copies `.cargo/optics-local.toml` to
-# `.cargo/config.toml`. That file points the `-sys` build scripts at a sibling
-# `../optics` source/build tree through `OPTICS_SOURCE_DIR` / `OPTICS_BUILD_DIR`
-# and sets `[env] OPTICS_DYNAMIC = "1"` for fast shared-library iteration; it
-# never patches the Cargo graph, so the committed canonical `Cargo.lock` is
-# valid in every worktree. Downstream packagers that explicitly prefer shared
-# system libraries can set `OPTICS_DYNAMIC=1` in the build environment. See
+# `.cargo/config.toml`. That file patches every Optics crate to the sibling
+# `../optics/crates/*` checkout, points the `-sys` build scripts at
+# `OPTICS_SOURCE_DIR` / `OPTICS_BUILD_DIR`, and sets `[env] OPTICS_DYNAMIC = "1"`
+# for fast shared-library iteration without version skew between Rust bindings
+# and native C libraries. `.githooks/pre-commit` keeps the locally patched
+# `Cargo.lock` out of commits; the primary `main` worktree owns the canonical
+# lockfile. Downstream packagers that explicitly prefer shared system libraries
+# can set `OPTICS_DYNAMIC=1` in the build environment. See
 # docs/dev/optics-local-development.md.
-optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.87", features = ["static"] }
+optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.90", features = ["static"] }
+# Option structs (`LabelOpts`, `TextEditOpts`, `ButtonVariant`) are not
+# re-exported by `optics-app`; `optics-app/static` already forwards to this crate.
+optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.90" }
+optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.90" }
 libc = "0.2"
 clap = { version = "4.5", features = ["derive", "env"] }
 

@@ -15,6 +15,7 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 pub struct SecretServiceDbus {
     pub service: SigilService,
     pub sessions: Arc<RwLock<HashMap<OwnedObjectPath, Arc<Session>>>>,
+    pub socket_path: Option<std::path::PathBuf>,
 }
 
 impl SecretServiceDbus {
@@ -22,7 +23,13 @@ impl SecretServiceDbus {
         Self {
             service,
             sessions: Arc::new(RwLock::new(HashMap::new())),
+            socket_path: None,
         }
+    }
+
+    pub fn with_socket_path(mut self, socket_path: std::path::PathBuf) -> Self {
+        self.socket_path = Some(socket_path);
+        self
     }
 }
 
@@ -31,6 +38,7 @@ impl SecretServiceDbus {
     async fn open_session(
         &self,
         #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
         algorithm: &str,
         input: Value<'_>,
     ) -> zbus::fdo::Result<(OwnedValue, OwnedObjectPath)> {
@@ -88,6 +96,8 @@ impl SecretServiceDbus {
         let session = Arc::new(Session {
             id: session_path.clone(),
             algorithm: session_algo,
+            owner: header.sender().map(|s| s.to_string()),
+            sessions: Some(self.sessions.clone()),
         });
 
         self.sessions
@@ -202,8 +212,13 @@ impl SecretServiceDbus {
             return Ok((objects, prompt_path));
         }
 
-        let prompt_path =
-            crate::prompt::create_dynamic_prompt(conn, self.service.clone(), objects).await?;
+        let prompt_path = crate::prompt::create_dynamic_prompt(
+            conn,
+            self.service.clone(),
+            objects,
+            self.socket_path.clone(),
+        )
+        .await?;
         Ok((Vec::new(), prompt_path))
     }
 
@@ -218,6 +233,7 @@ impl SecretServiceDbus {
 
     async fn get_secrets(
         &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
         items: Vec<OwnedObjectPath>,
         session_path: OwnedObjectPath,
     ) -> zbus::fdo::Result<HashMap<OwnedObjectPath, SecretStruct>> {
@@ -225,6 +241,9 @@ impl SecretServiceDbus {
         let session = sessions
             .get(&session_path)
             .ok_or_else(|| zbus::fdo::Error::InvalidArgs("Session not found".into()))?;
+        session
+            .verify_owner(header.sender().map(|s| s.as_str()))
+            .map_err(zbus::fdo::Error::AccessDenied)?;
 
         let mut secrets = HashMap::new();
         for item_path in items {

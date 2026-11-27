@@ -1,4 +1,5 @@
 use sigil_client::SigilClient;
+use sigil_tests::begin;
 use std::collections::HashMap;
 use std::io::Read;
 use std::os::fd::{AsFd, FromRawFd};
@@ -18,6 +19,7 @@ fn get_pipe() -> (std::fs::File, std::fs::File) {
 #[tokio::test]
 #[ignore = "requires running live sigil and portal session"]
 async fn test_live_sigil_native_socket() {
+    let _t = begin("live::test_live_sigil_native_socket");
     let runtime_dir = std::env::var("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR must be set");
     let sock_path = PathBuf::from(runtime_dir).join("sigil/native.sock");
     println!("Testing live sigil socket at: {:?}", sock_path);
@@ -76,6 +78,7 @@ async fn test_live_sigil_native_socket() {
 #[test]
 #[ignore = "requires running live sigil and portal session"]
 fn test_live_xdg_desktop_portal_atrium_backend() {
+    let _t = begin("live::test_live_xdg_desktop_portal_atrium_backend");
     let conn = Connection::session().expect("Failed to connect to D-Bus session");
 
     // 1. Verify backend presence
@@ -149,6 +152,7 @@ fn test_live_xdg_desktop_portal_atrium_backend() {
 #[test]
 #[ignore = "requires running live sigil and portal session"]
 fn test_live_xdg_desktop_portal_frontend() {
+    let _t = begin("live::test_live_xdg_desktop_portal_frontend");
     let conn = Connection::session().expect("Failed to connect to D-Bus session");
 
     let portal = zbus::blocking::Proxy::new(

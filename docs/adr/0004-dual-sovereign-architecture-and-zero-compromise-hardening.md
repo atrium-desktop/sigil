@@ -102,24 +102,21 @@ Dedicated to native tools, developer CLI utilities, and system infrastructure:
   The count of plaintext secrets resident in daemon memory is strictly $O(1)$ (transient) rather than $O(N)$ (permanent).
 
 ### 4. Zero-Allocation Binary Protocol (`sigil-wire-v2`)
-JSON serialization across the native Unix socket is purged. It is replaced by a rigid, fixed-alignment binary wire format:
+JSON serialization across the native Unix socket is purged. It is replaced by a rigid, fixed-alignment 8-byte binary wire header (`crates/sigil-ipc/src/frame.rs`):
 
-```rust
-#[repr(C, packed)]
-pub struct SigilWireHeader {
-    pub magic: [u8; 4],     // b"SIGL"
-    pub version: u8,         // 0x02
-    pub opcode: u8,          // 0x01: GetAppSecret, 0x02: Lock, 0x03: IsLocked
-    pub status: u8,          // 0x00: Success, 0x01: Locked, 0x02: Denied, 0x03: Error
-    pub reserved: u8,        // 0x00
-    pub body_len: u16,       // Body length, strictly bounded <= 512 bytes
-}
+```text
++---------------+-------------+-----------------+-------------------+-------------------+
+| Magic (4 B)   | Version (1) | Opcode/Stat (1) | Payload Len (2 B) | Payload (N bytes) |
+| b"SIGL"       | 0x02        | u8              | u16_be (<= 4096)  | binary / TLV      |
++---------------+-------------+-----------------+-------------------+-------------------+
 ```
 
-- **Stack-Allocated Buffers**:
-  Clients and servers encode and decode requests within fixed `[u8; 512]` stack arrays.
-- **Zero Heap Footprint**:
-  No dynamic heap reallocation, no AST construction, and no unscrubbed allocator debris. All buffers are deterministically cleared upon frame completion.
+*(Note: an earlier draft of this ADR sketched a 10-byte header with separate `opcode`/`status`/`reserved` bytes and a 512-byte body cap. The canonical implemented `sigil-wire-v2` wire format uses the 8-byte layout above where byte 5 carries the request opcode on client→server frames and the status code on server→client frames, with a 4096-byte payload bound; see [Native IPC Protocol Reference](../reference/native-ipc.md).)*
+
+- **Bounded Binary Framing**:
+  Clients and servers encode and decode compact `[u16_be len][utf8]` TLV fields without JSON parsing or AST allocation, bounded strictly to `MAX_PAYLOAD_SIZE = 4096`.
+- **Deterministic Zeroization**:
+  No JSON AST construction and no unscrubbed parser debris. All payload buffers are deterministically zeroized upon frame completion.
 
 ### 5. Memory Hardening & Zero-Trace Lifecycle
 - **`LockedMemoryBox`**:

@@ -1,5 +1,7 @@
 use pamsm::{pam_module, Pam, PamError, PamFlag, PamLibExt, PamServiceModule};
-use sigil_ipc::{read_response_sync, socket_path_for_uid, write_request_sync, IpcRequest};
+use sigil_ipc::{
+    read_response_sync, socket_path_for_uid, write_request_sync, IpcRequest, SecretString,
+};
 use std::ffi::{CStr, CString};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
@@ -204,9 +206,8 @@ fn unlock_via_socket(pamh: &Pam, wait: bool) -> PamError {
     };
 
     let req = IpcRequest::UnlockWithPassword {
-        password: authtok.clone(),
+        password: SecretString::new(authtok),
     };
-    authtok.zeroize();
 
     if write_request_sync(&mut stream, &req).is_ok() {
         if let Ok(resp) = read_response_sync(&mut stream) {
@@ -268,11 +269,9 @@ fn rekey_via_socket(pamh: &Pam) -> PamError {
 
     if !old_authtok.is_empty() {
         let req = IpcRequest::RotateSlotPassword {
-            old_password: old_authtok.clone(),
-            new_password: new_authtok.clone(),
+            old_password: SecretString::new(old_authtok),
+            new_password: SecretString::new(new_authtok),
         };
-        old_authtok.zeroize();
-        new_authtok.zeroize();
 
         if write_request_sync(&mut stream, &req).is_ok() {
             if let Ok(resp) = read_response_sync(&mut stream) {

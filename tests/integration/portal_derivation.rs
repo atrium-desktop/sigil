@@ -1,15 +1,16 @@
 use sigil_client::{ClientError, SigilClient};
 use sigil_ipc_server::NativeIpcServer;
+use sigil_test_support::poll::wait_for_path_async;
+use sigil_test_support::TestDir;
+use sigil_tests::begin;
 use sigil_vault::{FileVaultStore, MasterKey, SigilService};
-use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
 
 #[tokio::test]
 async fn test_portal_secret_derivation_and_isolation() {
-    let temp_dir =
-        std::env::temp_dir().join(format!("sigil_portal_int_test_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&temp_dir);
-    std::fs::create_dir_all(&temp_dir).unwrap();
-    std::fs::set_permissions(&temp_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _t = begin("portal_derivation::test_portal_secret_derivation_and_isolation");
+    let scratch = TestDir::new("portal-derivation");
+    let temp_dir = scratch.path().to_path_buf();
 
     let sock_path = temp_dir.join("native.sock");
     let store = FileVaultStore::new(temp_dir.clone());
@@ -23,12 +24,7 @@ async fn test_portal_secret_derivation_and_isolation() {
         let _ = server.run().await;
     });
 
-    for _ in 0..50 {
-        if sock_path.exists() {
-            break;
-        }
-        tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
-    }
+    wait_for_path_async(&sock_path, Duration::from_secs(5), "native IPC socket").await;
 
     let client = SigilClient::new(sock_path);
 
@@ -83,6 +79,4 @@ async fn test_portal_secret_derivation_and_isolation() {
         )
         .await;
     assert!(matches!(err, Err(ClientError::Locked)));
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }

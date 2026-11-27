@@ -57,6 +57,64 @@ impl fmt::Display for SecretBytes {
     }
 }
 
+/// Protected UTF-8 secret-bearing string container (passwords, recovery keys).
+///
+/// Implements `Zeroize` and `ZeroizeOnDrop` so plaintext is deterministically
+/// wiped on every drop path (including early errors and panics), and redacts
+/// its contents in `Debug` and `Display`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct SecretString(String);
+
+impl SecretString {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Deref for SecretString {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl From<String> for SecretString {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl From<&str> for SecretString {
+    fn from(value: &str) -> Self {
+        Self(value.to_string())
+    }
+}
+
+impl fmt::Debug for SecretString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SecretString([redacted; {} bytes])", self.0.len())
+    }
+}
+
+impl fmt::Display for SecretString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[redacted; {} bytes]", self.0.len())
+    }
+}
+
 /// Service lock state on wire protocol and in-memory engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LockState {
@@ -64,11 +122,6 @@ pub enum LockState {
     Locked,
     Unlocked,
     Desynced,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PromptResponse {
-    pub password: Option<String>,
 }
 
 /// Strongly typed namespace (e.g., "xdg-portal", "secret-service", "atrium.portal.Secret/v1").

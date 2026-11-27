@@ -1,0 +1,48 @@
+[package]
+name = "sigil-tests"
+version.workspace = true
+edition = "2021"
+authors = ["Sigil Project"]
+description = "Workspace integration and end-to-end test suites for Sigil"
+license.workspace = true
+publish = false
+autotests = false
+autobins = false
+autoexamples = false
+autobenches = false
+
+# The workspace-root test framework (the only crate outside `crates/*`; see
+# docs/dev/standards/architecture.md). Never a dependency of anything.
+#
+# One test binary per tier (one link each), mirroring the module layout:
+#   common/       shared harnesses (in-process server, spawned daemon)
+#   integration/  real crates wired together in one process
+#   e2e/          production binaries spawned as separate processes
+[lib]
+path = "common/mod.rs"
+
+[dependencies]
+sigil-test-support = { path = "../crates/sigil-test-support", features = ["async"] }
+sigil-types = { path = "../crates/sigil-types" }
+sigil-ipc = { path = "../crates/sigil-ipc", features = ["async"] }
+sigil-ipc-server = { path = "../crates/sigil-ipc-server" }
+sigil-vault = { path = "../crates/sigil-vault" }
+sigil-client = { path = "../crates/sigil-client", features = ["async", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# Used only by the suite binaries, not by the shared `common` harness.
+sigil-crypto = { path = "../crates/sigil-crypto" }
+sigil-dbus-secrets = { path = "../crates/sigil-dbus-secrets" }
+futures-util = { workspace = true }
+zbus = { workspace = true }
+libc = { workspace = true }
+
+[[test]]
+name = "integration"
+path = "integration/main.rs"
+
+[[test]]
+name = "e2e"
+path = "e2e/main.rs"

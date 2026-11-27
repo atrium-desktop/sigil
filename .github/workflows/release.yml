@@ -11,7 +11,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   # The pinned Optics version. Keep this in lockstep with Cargo.toml.
-  OPTICS_TAG: v0.0.87
+  OPTICS_TAG: v0.0.90
 
 jobs:
   build-release:
@@ -59,8 +59,6 @@ jobs:
             libfribidi-dev \
             libglib2.0-dev \
             libsystemd-dev \
-            libpng-dev \
-            libjpeg-dev \
             meson \
             ninja-build \
             pkg-config \

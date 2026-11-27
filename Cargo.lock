@@ -927,8 +927,8 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "optics-app"
-version = "0.0.87"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.87#d7ff7b798781cb116f8aa9716ff08a65dd216eef"
+version = "0.0.90"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.90#cd38160c3edb335e74ed4819db4aa9369df4d677"
 dependencies = [
  "optics-app-sys",
  "optics-build",
@@ -939,8 +939,8 @@ dependencies = [
 
 [[package]]
 name = "optics-app-sys"
-version = "0.0.87"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.87#d7ff7b798781cb116f8aa9716ff08a65dd216eef"
+version = "0.0.90"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.90#cd38160c3edb335e74ed4819db4aa9369df4d677"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -950,8 +950,8 @@ dependencies = [
 
 [[package]]
 name = "optics-build"
-version = "0.0.87"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.87#d7ff7b798781cb116f8aa9716ff08a65dd216eef"
+version = "0.0.90"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.90#cd38160c3edb335e74ed4819db4aa9369df4d677"
 dependencies = [
  "bindgen",
  "pkg-config",
@@ -959,8 +959,8 @@ dependencies = [
 
 [[package]]
 name = "optics-gfx"
-version = "0.0.87"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.87#d7ff7b798781cb116f8aa9716ff08a65dd216eef"
+version = "0.0.90"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.90#cd38160c3edb335e74ed4819db4aa9369df4d677"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -968,16 +968,16 @@ dependencies = [
 
 [[package]]
 name = "optics-gfx-sys"
-version = "0.0.87"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.87#d7ff7b798781cb116f8aa9716ff08a65dd216eef"
+version = "0.0.90"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.90#cd38160c3edb335e74ed4819db4aa9369df4d677"
 dependencies = [
  "optics-build",
 ]
 
 [[package]]
 name = "optics-ui"
-version = "0.0.87"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.87#d7ff7b798781cb116f8aa9716ff08a65dd216eef"
+version = "0.0.90"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.90#cd38160c3edb335e74ed4819db4aa9369df4d677"
 dependencies = [
  "optics-build",
  "optics-gfx",
@@ -986,8 +986,8 @@ dependencies = [
 
 [[package]]
 name = "optics-ui-sys"
-version = "0.0.87"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.87#d7ff7b798781cb116f8aa9716ff08a65dd216eef"
+version = "0.0.90"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.90#cd38160c3edb335e74ed4819db4aa9369df4d677"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -995,8 +995,8 @@ dependencies = [
 
 [[package]]
 name = "optics-window"
-version = "0.0.87"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.87#d7ff7b798781cb116f8aa9716ff08a65dd216eef"
+version = "0.0.90"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.90#cd38160c3edb335e74ed4819db4aa9369df4d677"
 dependencies = [
  "optics-build",
  "optics-window-sys",
@@ -1004,8 +1004,8 @@ dependencies = [
 
 [[package]]
 name = "optics-window-sys"
-version = "0.0.87"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.87#d7ff7b798781cb116f8aa9716ff08a65dd216eef"
+version = "0.0.90"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.90#cd38160c3edb335e74ed4819db4aa9369df4d677"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -1392,16 +1392,12 @@ dependencies = [
 name = "sigil-client"
 version = "1.4.2"
 dependencies = [
- "libc",
- "sigil-crypto",
  "sigil-ipc",
  "sigil-ipc-server",
  "sigil-types",
  "sigil-vault",
  "thiserror",
  "tokio",
- "tracing",
- "zbus",
  "zeroize",
 ]
 
@@ -1450,7 +1446,6 @@ version = "1.4.2"
 dependencies = [
  "libc",
  "serde",
- "serde_json",
  "sigil-types",
  "thiserror",
  "tokio",
@@ -1464,6 +1459,7 @@ dependencies = [
  "libc",
  "sigil-client",
  "sigil-ipc",
+ "sigil-test-support",
  "sigil-types",
  "sigil-vault",
  "thiserror",
@@ -1489,8 +1485,39 @@ version = "1.4.2"
 dependencies = [
  "clap",
  "optics-app",
+ "optics-build",
+ "optics-ui",
  "sigil-client",
  "sigil-types",
+]
+
+[[package]]
+name = "sigil-test-support"
+version = "1.4.2"
+dependencies = [
+ "libc",
+ "tempfile",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "sigil-tests"
+version = "1.4.2"
+dependencies = [
+ "futures-util",
+ "libc",
+ "serde_json",
+ "sigil-client",
+ "sigil-crypto",
+ "sigil-dbus-secrets",
+ "sigil-ipc",
+ "sigil-ipc-server",
+ "sigil-test-support",
+ "sigil-types",
+ "sigil-vault",
+ "tokio",
+ "zbus",
 ]
 
 [[package]]
@@ -1727,6 +1754,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracing-serde"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "704b1aeb7be0d0a84fc9828cae51dab5970fee5088f83d1dd7ee6f6246fc6ff1"
+dependencies = [
+ "serde",
+ "tracing-core",
+]
+
+[[package]]
 name = "tracing-subscriber"
 version = "0.3.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1736,12 +1773,15 @@ dependencies = [
  "nu-ansi-term",
  "once_cell",
  "regex-automata",
+ "serde",
+ "serde_json",
  "sharded-slab",
  "smallvec",
  "thread_local",
  "tracing",
  "tracing-core",
  "tracing-log",
+ "tracing-serde",
 ]
 
 [[package]]

@@ -2,6 +2,27 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Build
+- Adopted Optics `v0.0.90` (ADR-0174 pure graphics/UI core, ADR-0175 Frame API consolidation). `sigil-prompter` uses the consolidated widget API: `column()`, `label_with(&LabelOpts)`, `textedit(&TextEditOpts { password, placeholder, .. })`, and `button_with_variant(ButtonVariant::{Primary, Subtle})`. It depends on `optics-ui` directly for these option types, which `optics-app` does not re-export.
+- `sigil-prompter/build.rs` now calls upstream `optics_build::relay_rpaths` instead of its own copy of the rpath relay.
+- CI and release workflows build Optics `v0.0.90` and no longer install `libpng-dev`/`libjpeg-dev`. Optics dropped those codecs when it removed `scene`.
+
+### Fixed
+- `sigil-ipc-server`: the peer-disconnect watcher no longer busy-spins on a stale Tokio readiness cache while a caller waits for interactive unlock (postmortem `docs/dev/postmortems/2026-11-27-ipc-disconnect-watcher-busy-spin.md`). A `ReadinessSpinDetector` now warns and backs off if the condition ever recurs.
+
+### Observability
+- `sigil` logs to stderr (stdout carries only CLI results), supports `SIGIL_LOG_FORMAT=json`, honours `NO_COLOR`, records panics as a final `error` record, and initialises logging before process hardening so hardening failures are visible.
+- Native IPC: `ipc.conn` (peer `pid`/`uid`) and `unlock.flight` spans; per-request kind/response/latency at `debug`; interactive unlock outcome and reason at `info`/`debug`. Payloads and secrets are never logged.
+
+### Testing
+- New dev-only `sigil-test-support` crate: private scratch dirs, bounded polling, starvation-proof `Watchdog`, `/proc` CPU accounting (`CpuMeter::assert_idle`), orphan-proof `spawn_guarded`, bounded `output_with_timeout`, private `dbus-daemon`, test log capture.
+- New workspace-root test framework `tests/` (ADR-0010) with one `integration` and one `e2e` binary. The e2e harness runs the real `sigil` binary hermetically (cleared env, private bus, fake prompter) and asserts on its JSON log.
+- Migrated cross-crate tests from `sigil-client/tests` and `sigil-dbus-secrets/tests` into `tests/integration` and `tests/e2e/live.rs`; the four D-Bus tests that registered names on the developer's real session bus now use a private `dbus-daemon`.
+- `sigil-prompter` has headless UI tests (`optics_ui::Ui::headless`, no GPU or compositor). They build the real widget tree and check Return/Escape/key-release handling.
+- `cargo-nextest` with hard kill timeouts (`.config/nextest.toml`) is the supported runner, and CI uses it.
+
 ## [1.4.2] - 2026-11-26
 
 ### Build

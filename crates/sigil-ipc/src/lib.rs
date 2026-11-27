@@ -9,8 +9,8 @@ pub use endpoint::{
 };
 pub use error::{IpcError, IpcResult};
 pub use frame::*;
-pub use peer::check_peer_credentials;
-pub use protocol::{IpcRequest, IpcResponse, LockState, PromptResponse, SecretBytes};
+pub use peer::{check_peer_credentials, peer_executable_path, PeerCredentials};
+pub use protocol::{IpcRequest, IpcResponse, LockState, SecretBytes, SecretString};
 
 #[cfg(test)]
 mod tests {
@@ -43,6 +43,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn test_peer_credentials_self() {
         let (s1, _s2) = std::os::unix::net::UnixStream::pair().unwrap();
-        assert!(check_peer_credentials(&s1).is_ok());
+        let creds = check_peer_credentials(&s1).unwrap();
+        assert_eq!(creds.pid, std::process::id() as i32);
+        assert!(peer_executable_path(creds.pid).is_some());
     }
 }

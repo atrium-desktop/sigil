@@ -83,6 +83,8 @@ RUST_LOG=debug cargo run -p sigil
 | Variable | Description |
 | :--- | :--- |
 | `RUST_LOG` | Log verbosity (`error`, `warn`, `info`, `debug`, `trace`) |
+| `SIGIL_LOG_FORMAT` | `json` for newline-delimited JSON records (with span fields); default `text`. See [Observability](observability.md) |
+| `NO_COLOR` | Disable ANSI color in text logs |
 | `SIGIL_SOCKET_PATH` | Override the Unix domain socket path |
 | `SIGIL_DATA_DIR` | Override the vault storage directory |
 | `SIGIL_PROMPTER_PATH` | Path to the `sigil-prompter` binary |

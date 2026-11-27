@@ -160,24 +160,10 @@ impl Cli {
         sigil_ipc::resolve_socket_path(self.socket_path.as_deref())
     }
 
-    /// Configures the tracing subscriber based on CLI verbosity and environment.
+    /// Configures logging from CLI verbosity and the environment
+    /// (see [`crate::observe`]).
     pub fn init_logging(&self) {
-        use tracing_subscriber::{fmt, EnvFilter};
-
-        let default_filter = if self.quiet {
-            "error"
-        } else {
-            match self.verbose {
-                0 => "info",
-                1 => "debug",
-                _ => "trace",
-            }
-        };
-
-        let filter =
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter));
-
-        let _ = fmt().with_env_filter(filter).try_init();
+        crate::observe::init(self.quiet, self.verbose);
     }
 }
 

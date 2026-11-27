@@ -1,5 +1,6 @@
 use clap::Parser;
 use optics_app::{key, window, Application, Config, Frame, Input, Style, TextBuf};
+use optics_ui::{ButtonVariant, LabelOpts, TextEditOpts};
 use sigil_client::SigilSyncClient;
 
 /// Interactive graphical credential prompter for Sigil vault.
@@ -83,12 +84,18 @@ impl PrompterState {
         let mut trigger_cancel = false;
 
         frame
-            .col()
+            .column()
             .pad(24.0)
             .gap(12.0)
             .items_center()
             .show(|frame| {
-                frame.label_sized("Enter Vault Password", 18.0);
+                frame.label_with(
+                    "Enter Vault Password",
+                    &LabelOpts {
+                        size: 18.0,
+                        ..Default::default()
+                    },
+                );
 
                 let muted = frame.theme().fg().with_alpha(160);
                 frame.push_style(Style::new().with_fg(muted));
@@ -97,16 +104,29 @@ impl PrompterState {
 
                 frame.spacer(4.0);
 
-                if frame.textfield_password("##pwd", &mut self.password, "Master Password")
-                    && self.error_message.is_some()
-                {
+                let field = frame.textedit(
+                    "##pwd",
+                    &mut self.password,
+                    &TextEditOpts {
+                        placeholder: Some("Master Password"),
+                        password: true,
+                        ..Default::default()
+                    },
+                );
+                if field.changed && self.error_message.is_some() {
                     self.error_message = None;
                 }
 
                 if let Some(err) = self.error_message {
                     let err_color = frame.theme().error();
                     frame.push_style(Style::new().with_fg(err_color));
-                    frame.label_sized(err, 12.0);
+                    frame.label_with(
+                        err,
+                        &LabelOpts {
+                            size: 12.0,
+                            ..Default::default()
+                        },
+                    );
                     frame.pop_style();
                 } else {
                     frame.spacer(14.0);
@@ -115,10 +135,10 @@ impl PrompterState {
                 frame.spacer(4.0);
 
                 frame.row().gap(16.0).items_center().show(|frame| {
-                    if frame.button_subtle("Cancel") {
+                    if frame.button_with_variant("Cancel", ButtonVariant::Subtle) {
                         trigger_cancel = true;
                     }
-                    if frame.button_primary("Unlock") {
+                    if frame.button_with_variant("Unlock", ButtonVariant::Primary) {
                         trigger_submit = true;
                     }
                 });
@@ -170,5 +190,67 @@ mod tests {
         state.password = TextBuf::new(256, "   ");
         state.submit();
         assert_eq!(state.error_message, Some("Password cannot be empty."));
+    }
+
+    // Headless frames drive the real widget tree through Optics without a GPU
+    // or compositor. `window::window_close` is a no-op with no active window.
+    // Every case keeps the password empty so `send_password` never contacts a
+    // daemon.
+
+    fn input() -> Input {
+        Input::new((420.0, 260.0), 1.0 / 60.0)
+    }
+
+    fn run_frame(ui: &mut optics_ui::Ui, state: &mut PrompterState, input: &Input) {
+        ui.frame(input, |frame| state.build(frame, input));
+    }
+
+    #[test]
+    fn headless_frames_build_prompt_and_error_states() {
+        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        let mut state = PrompterState::new();
+
+        run_frame(&mut ui, &mut state, &input());
+        assert_eq!(state.error_message, None);
+
+        state.error_message = Some("Password cannot be empty.");
+        run_frame(&mut ui, &mut state, &input());
+        assert_eq!(state.error_message, Some("Password cannot be empty."));
+    }
+
+    #[test]
+    fn return_key_submits_from_anywhere() {
+        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        let mut state = PrompterState::new();
+        run_frame(&mut ui, &mut state, &input());
+
+        let mut enter = input();
+        enter.push_key(key::RETURN, true, false);
+        run_frame(&mut ui, &mut state, &enter);
+        assert_eq!(state.error_message, Some("Password cannot be empty."));
+    }
+
+    #[test]
+    fn escape_key_does_not_submit() {
+        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        let mut state = PrompterState::new();
+        run_frame(&mut ui, &mut state, &input());
+
+        let mut escape = input();
+        escape.push_key(key::ESCAPE, true, false);
+        run_frame(&mut ui, &mut state, &escape);
+        assert_eq!(state.error_message, None);
+    }
+
+    #[test]
+    fn key_release_is_ignored() {
+        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        let mut state = PrompterState::new();
+        run_frame(&mut ui, &mut state, &input());
+
+        let mut released = input();
+        released.push_key(key::RETURN, false, false);
+        run_frame(&mut ui, &mut state, &released);
+        assert_eq!(state.error_message, None);
     }
 }

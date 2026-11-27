@@ -10,7 +10,8 @@ Welcome to the `sigil` developer and contributor documentation. This section for
 | :--- | :--- |
 | **[Developer Setup](setup.md)** | Quick-start dependency installation and environment setup. |
 | **[Development Guide](development.md)** | Full build workflows, daemon execution, environment variables, and `secret-tool` debugging. |
-| **[Testing Guide](testing.md)** | Automated test pyramid, unit/integration tiers, and cargo test execution. |
+| **[Testing Guide](testing.md)** | Unit / integration / end-to-end tiers, nextest, watchdogs, CPU-idle assertions, and debugging hung tests. |
+| **[Observability](observability.md)** | Log configuration (`RUST_LOG`, `SIGIL_LOG_FORMAT=json`), level discipline, spans, and the IPC event catalogue. |
 | **[Acceptance Testing](acceptance.md)** | End-to-end human and system verification procedures for user journeys and releases. |
 | **[Coding Conventions](conventions.md)** | Rust style, cross-layer error handling, concurrency rules, and zeroize-on-drop requirements. |
 | **[Local Optics Development](optics-local-development.md)** | Developing against a local sibling Optics checkout (via a linked Git worktree). |

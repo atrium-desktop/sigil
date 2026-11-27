@@ -47,11 +47,50 @@ fn test_encode_large_payload_protection() {
     // Strings that exceed MAX_PAYLOAD_SIZE should be rejected on encode
     let giant_string = "a".repeat(MAX_PAYLOAD_SIZE + 100);
     let giant_req = IpcRequest::UnlockWithPassword {
-        password: giant_string,
+        password: sigil_ipc::SecretString::new(giant_string),
     };
     let mut out = Vec::new();
     let err = encode_request(&giant_req, &mut out).unwrap_err();
     assert!(matches!(err, IpcError::FrameTooLarge(_, _)));
+}
+
+#[test]
+fn test_trailing_bytes_and_empty_secret_are_rejected() {
+    // Ping must have an empty payload
+    assert!(matches!(
+        decode_request(sigil_ipc::OP_PING, &[0x00]),
+        Err(IpcError::MalformedPayload(_))
+    ));
+    // UnlockWithPassword with trailing garbage byte
+    let mut payload = vec![0x00, 0x02, b'o', b'k', 0xFF];
+    assert!(matches!(
+        decode_request(sigil_ipc::OP_UNLOCK_WITH_PASSWORD, &payload),
+        Err(IpcError::MalformedPayload(_))
+    ));
+    // STATUS_LOCKED with trailing byte
+    assert!(matches!(
+        decode_response(sigil_ipc::STATUS_LOCKED, &[0x01]),
+        Err(IpcError::MalformedPayload(_))
+    ));
+    // STATUS_LOCK_STATUS with extra byte
+    assert!(matches!(
+        decode_response(sigil_ipc::STATUS_LOCK_STATUS, &[0x01, 0x02]),
+        Err(IpcError::MalformedPayload(_))
+    ));
+    // STATUS_SECRET with 0 bytes
+    assert!(matches!(
+        decode_response(sigil_ipc::STATUS_SECRET, &[]),
+        Err(IpcError::MalformedPayload(_))
+    ));
+    // STATUS_ERROR with trailing garbage
+    payload.clear();
+    payload.extend_from_slice(&2u16.to_be_bytes());
+    payload.extend_from_slice(b"hi");
+    payload.push(0x99);
+    assert!(matches!(
+        decode_response(sigil_ipc::STATUS_ERROR, &payload),
+        Err(IpcError::MalformedPayload(_))
+    ));
 }
 
 #[test]

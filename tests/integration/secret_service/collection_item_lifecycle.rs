@@ -1,3 +1,5 @@
+use sigil_test_support::TestDir;
+use sigil_tests::{begin, private_bus};
 use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -9,16 +11,12 @@ use sigil_vault::{FileVaultStore, SigilService};
 
 #[tokio::test]
 async fn test_collection_set_label_and_object_deregistration() {
-    let dir = std::env::temp_dir().join(format!(
-        "sigil_col_lifecycle_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let _t = begin("secret_service::collection_item_lifecycle::test_collection_set_label_and_object_deregistration");
+    let Some(bus) = private_bus() else {
+        return;
+    };
+    let scratch = TestDir::new("collection-item-lifecycle");
+    let dir = scratch.path().to_path_buf();
 
     let service = SigilService::new(FileVaultStore::new(dir.clone()));
     service.unlock_with_password("test-pass").await.unwrap();
@@ -46,7 +44,7 @@ async fn test_collection_set_label_and_object_deregistration() {
     let bus_name = format!("com.example.SigilColTest{}", std::process::id());
     let col_path = format!("/org/freedesktop/secrets/collection/{}", col_id);
 
-    let conn = zbus::connection::Builder::session()
+    let conn = zbus::connection::Builder::address(bus.address())
         .unwrap()
         .name(bus_name.clone())
         .unwrap()
@@ -176,6 +174,4 @@ async fn test_collection_set_label_and_object_deregistration() {
         col_after_delete.is_err(),
         "Deregistered collection path must return D-Bus error"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }

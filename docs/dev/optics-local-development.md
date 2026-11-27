@@ -2,10 +2,11 @@
 
 This guide defines how to develop and integrate Sigil against a local sibling
 **Optics** checkout. To keep canonical builds isolated from machine-local
-overrides, the workflow uses a linked Git worktree while keeping one committed
-Cargo graph and one canonical `Cargo.lock` across both worktrees; the linked
-development worktree (`dev`) only points the native build scripts at the sibling
-Optics checkout and selects shared libraries for fast iteration.
+overrides while keeping Rust bindings and native C libraries strictly in sync,
+the workflow uses a linked Git worktree (`dev`) with a local Cargo `[patch]`
+plus shared-library linking (`OPTICS_DYNAMIC = "1"`), and relies on the primary
+`main` worktree (`../sigil/`) and a read-only Git hook to protect the canonical
+`Cargo.lock`.
 
 ## 1. Architecture and Invariants
 
@@ -14,8 +15,8 @@ Optics checkout and selects shared libraries for fast iteration.
 | Directory | `../sigil/` | `../sigil-dev/` |
 | Branch | `main` | `dev` |
 | `Cargo.toml` | Identical; `features = ["static"]` on `optics-app` | Identical |
-| Rust bindings | Pinned Optics Git tag (`v0.0.87`) | Same pinned Git tag |
-| `Cargo.lock` | Canonical, committed | Same canonical lockfile |
+| Rust bindings | Pinned Optics Git tag | Patched to `../optics/crates/*` via `.cargo/config.toml` |
+| `Cargo.lock` | Canonical, committed | Locally rewritten by Cargo `[patch]`; never committed from `dev` |
 | Cargo config | `.cargo/config.toml` absent (uses installed Optics) | Copied from [.cargo/optics-local.toml](../../.cargo/optics-local.toml) |
 | Native discovery | System-installed Optics (or explicit `OPTICS_*` env vars) | Sibling `../optics` via `OPTICS_SOURCE_DIR` / `OPTICS_BUILD_DIR` |
 | Native linkage | Static `liboptics_*.a` (default `static` feature) | Shared `../optics/build/` via `[env] OPTICS_DYNAMIC = "1"` + rpath relay |
@@ -23,21 +24,24 @@ Optics checkout and selects shared libraries for fast iteration.
 
 ### Core Invariants
 
-1. **One canonical Cargo graph.** The committed `Cargo.lock` resolves the
-   tagged Optics Git sources in both worktrees. Local development never uses a
-   `[patch]`, so `cargo check --locked` and `cargo metadata --locked` mean the
-   same thing everywhere and the lockfile is committable from `dev`.
-2. **Environment selects the native tree, not the dependency graph.** The
-   `-sys` build scripts accept `OPTICS_SOURCE_DIR` and `OPTICS_BUILD_DIR`;
-   `.cargo/config.toml` sets them to `../optics` / `../optics/build`. This keeps
-   the Rust crate graph canonical while the C libraries come from a live
-   checkout.
+1. **Co-versioned Rust and C in `dev`.** Upstream `optics-build` probes C
+   libraries with `pkg-config --exact-version` against `CARGO_PKG_VERSION`, and
+   pre-1.0 Optics SONAMEs carry the full version. Patching the Optics crates to
+   `../optics/crates/*` guarantees that Rust wrappers, `-sys` crates, C headers,
+   and `liboptics_*.so` always come from the same local commit — even when
+   `../optics` has bumped past the tag pinned in `Cargo.toml`.
+2. **Primary `main` owns the canonical `Cargo.lock`.** Under a local `[patch]`,
+   Cargo rewrites `Cargo.lock` with path entries. That local lockfile drift is
+   an expected, isolated trade-off of the `dev` worktree; `.githooks/pre-commit`
+   refuses staged `Cargo.lock` edits and release-shaped commits while the patch
+   is active, without mutating the Git index.
 3. **Identical manifests.** `main` and `dev` never diverge on `Cargo.toml`
-   link settings. The manifest enables `features = ["static"]`; only the
-   untracked local `[env]` override selects `OPTICS_DYNAMIC = "1"`.
+   link settings or path dependencies. The manifest enables
+   `features = ["static"]`; only the untracked `.cargo/config.toml` applies the
+   local `[patch]` and `[env] OPTICS_DYNAMIC = "1"`.
 4. **Optics upstream first.** `main` depends only on an immutable, publicly
    tagged Optics release, never on local or uncommitted Optics state.
-5. **Always-buildable main.** Every commit on `main` must pass
+5. **Always-buildable `main`.** Every commit on `main` must pass
    `cargo check --locked --workspace`. The Optics tag bump in `Cargo.toml` and
    the regenerated canonical `Cargo.lock` land in the same atomic commit.
 6. **Target isolation.** Keep separate `target/` directories per worktree; do
@@ -47,24 +51,23 @@ Optics checkout and selects shared libraries for fast iteration.
 
 ```text
 projects/
-├── sigil/       # Primary worktree on main (canonical)
-├── sigil-dev/   # Linked worktree on dev (local Optics checkout)
-└── optics/      # Sibling Optics checkout with build/
+├── sigil/          # primary worktree on main (canonical)
+├── sigil-dev/      # linked worktree on dev (local Optics checkout)
+└── optics/         # sibling Optics checkout with build/
 ```
 
 1. **Create the linked worktree** from `projects/sigil/`:
    ```bash
    git worktree add -b dev ../sigil-dev main
    ```
-2. **Enable local discovery and hooks** inside `projects/sigil-dev/`:
+2. **Enable local Optics patching, discovery, and hooks** inside `projects/sigil-dev/`:
    ```bash
    cd ../sigil-dev
    cp .cargo/optics-local.toml .cargo/config.toml
    git config core.hooksPath .githooks
    ```
-   The template sets `OPTICS_SOURCE_DIR`, `OPTICS_BUILD_DIR`, and
-   `OPTICS_DYNAMIC = "1"`. It does not patch Cargo and does not change
-   `Cargo.lock`.
+   The template patches all Optics crates used by Sigil to `../optics/crates/*`
+   and sets `OPTICS_SOURCE_DIR`, `OPTICS_BUILD_DIR`, and `OPTICS_DYNAMIC = "1"`.
 3. **Build the sibling Optics tree** (once, or after a fresh checkout):
    ```bash
    meson setup ../optics/build ../optics -Dtests=false -Dbuildtype=debugoptimized
@@ -72,10 +75,16 @@ projects/
    ```
    The default `-Ddefault_library=both` builds both `liboptics_*.so` (local
    iteration) and `liboptics_*.a` (static verification).
-4. **Verify discovery and link mode**:
+4. **Refresh the local lockfile when `../optics` is on a newer version** than
+   the tag pinned in `Cargo.toml`:
+   ```bash
+   cargo update -p optics-app
+   ```
+   Leave the modified `Cargo.lock` unstaged in `sigil-dev`.
+5. **Verify discovery and link mode**:
    ```bash
    cargo build -p sigil-prompter
-   cargo tree -i optics-app                                                   # must show the pinned git source
+   cargo tree -i optics-app                                                   # must show ../optics/crates/optics-app
    scripts/check-optics-link.sh --expect dynamic target/debug/sigil-prompter  # shared objects
    ```
 
@@ -85,26 +94,30 @@ projects/
 # Recompile native Optics after C or shader edits:
 meson compile -C ../optics/build
 
-# Rust work (no Cargo graph changes, no relink after native-only edits):
-cargo check --locked --workspace
-cargo test --locked --workspace
+# Rust work (no Rust relink needed after C/shader-only edits):
+cargo check --workspace
+cargo test --workspace
+
+# After `../optics` bumps its workspace version ahead of `Cargo.toml`:
+cargo update -p optics-app
 
 # Verify the production static closure on demand:
-OPTICS_DYNAMIC=0 cargo build --locked --release -p sigil-prompter
-scripts/check-optics-link.sh --expect static target/release/sigil-prompter
+OPTICS_DYNAMIC=0 cargo build -p sigil-prompter
+scripts/check-optics-link.sh --expect static target/debug/sigil-prompter
 ```
 
 Do not run concurrent Meson/Ninja builds against `../optics/build` from
 multiple terminals.
 
-The pre-commit hook validates the canonical lockfile whenever a `Cargo.toml`
-or `Cargo.lock` is staged. It refuses `.cargo/config.toml`, which is a
-machine-local pointer and is gitignored.
+Because Cargo rewrites `Cargo.lock` under `[patch]`, `git status` in
+`sigil-dev` will normally show `M Cargo.lock`. Leave it unstaged; if you stage
+it by mistake, `.githooks/pre-commit` refuses the commit cleanly and tells you
+how to unstage it.
 
 ## 4. Feature-Level Promotion to `main`
 
 `dev` holds fine-grained WIP commits built against local Optics; `main` holds
-curated, individually buildable atomic commits.
+curated, individually buildable atomic commits with a canonical `Cargo.lock`.
 
 ### 4.1 Publish the Optics tag first
 
@@ -132,7 +145,7 @@ git merge --squash dev
 cargo check --workspace
 cargo check --locked --workspace
 
-# Confirm the graph resolves the remote tag:
+# Confirm the graph resolves the remote tag (no local path entries):
 cargo tree -i optics-app
 
 # Full locked verification. Omit OPTICS_* when matching Optics is installed
@@ -159,8 +172,9 @@ than rebase:
 
 ```bash
 cd ../sigil-dev
+git checkout -- Cargo.lock
 git reset --hard main
-cargo check --locked --workspace   # local env config still points at ../optics
+cargo check --workspace   # local [patch] and [env] still point at ../optics
 ```
 
 ## 5. Rebasing Unpromoted `dev` Work
@@ -168,17 +182,22 @@ cargo check --locked --workspace   # local env config still points at ../optics
 ```bash
 cd ../sigil && git pull --ff-only
 cd ../sigil-dev
+git checkout -- Cargo.lock
 git rebase main
-cargo check --locked --workspace
+cargo check --workspace
 ```
 
-The lockfile does not need restoring: it is canonical and is a normal tracked
-file in both worktrees.
+Restore `Cargo.lock` before rebasing so Git never sees a conflict with the
+locally patched lockfile; Cargo regenerates it on the next build.
 
 ## 6. Git Hook
 
-[.githooks/pre-commit](../../.githooks/pre-commit):
+[.githooks/pre-commit](../../.githooks/pre-commit) is strictly read-only — it
+never unstages files or mutates the Git index:
 
-- validates `cargo metadata --locked` whenever a manifest or lockfile is staged;
-- refuses a staged `.cargo/config.toml`;
-- does not unstage `Cargo.lock` or rewrite the index.
+- always refuses a staged `.cargo/config.toml`;
+- in local patch mode (`.cargo/config.toml` contains
+  `[patch."https://github.com/ming2k/optics"]`), refuses staged `Cargo.lock`
+  changes and release-shaped version bumps in `Cargo.toml`;
+- in canonical mode (primary `main` worktree, no Optics `[patch]`), validates
+  `cargo metadata --locked` whenever any `Cargo.toml` or `Cargo.lock` is staged.

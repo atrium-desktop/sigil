@@ -10,7 +10,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   # The pinned Optics version. Keep this in lockstep with Cargo.toml.
-  OPTICS_TAG: v0.0.87
+  OPTICS_TAG: v0.0.90
 
 jobs:
   check-and-test:
@@ -53,6 +53,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
+            dbus \
             libdbus-1-dev \
             libpam0g-dev \
             libvulkan-dev \
@@ -65,8 +66,6 @@ jobs:
             libfribidi-dev \
             libglib2.0-dev \
             libsystemd-dev \
-            libpng-dev \
-            libjpeg-dev \
             meson \
             ninja-build \
             pkg-config \
@@ -75,7 +74,7 @@ jobs:
             gnupg \
             lsb-release \
             software-properties-common
-          # Optics v0.0.87 requires a C23 compiler with #embed (Clang >= 19).
+          # Optics v0.0.90 requires a C23 compiler with #embed (Clang >= 19).
           wget -q https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
           sudo ./llvm.sh 19
@@ -107,8 +106,23 @@ jobs:
       - name: Run Clippy linter
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      - name: Run tests
-        run: cargo test --locked --workspace --verbose
+      # Nextest runs each test in its own process with a hard kill timeout
+      # (.config/nextest.toml), so a hang fails the job in seconds instead of
+      # running until the job timeout. Its setup script builds the `sigil`
+      # binary the e2e suite spawns; `dbus` provides the private test bus.
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: Run unit, integration, and end-to-end tests
+        run: cargo nextest run --locked --workspace --profile ci
+        env:
+          # Hosted runners are noisy neighbours; give watchdogs headroom.
+          SIGIL_TEST_WATCHDOG_SCALE: "2"
+          # Fail (don't skip) e2e tests if the private bus cannot start.
+          SIGIL_TEST_REQUIRE_DBUS: "1"
+
+      - name: Run doctests
+        run: cargo test --locked --workspace --doc
 
       - name: Verify production static Optics link mode
         env:

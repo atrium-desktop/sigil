@@ -1,6 +1,6 @@
 use clap::Parser;
-use sigil_dbus_secrets::{Collection, Prompt, SecretServiceDbus};
-use sigil_ipc_server::NativeIpcServer;
+use sigil_dbus_secrets::{spawn_session_reaper, Collection, Prompt, SecretServiceDbus};
+use sigil_ipc_server::{NativeIpcServer, PortalPeerPolicy};
 use sigil_vault::{ensure_secure_dir, FileVaultStore, SigilService};
 use std::error::Error;
 use tracing::{error, info, warn};
@@ -11,6 +11,7 @@ mod cli;
 mod doctor;
 mod import;
 mod logind;
+mod observe;
 mod terminal;
 
 use cli::Cli;
@@ -42,10 +43,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // Parse CLI arguments before any daemon initialization or hardening
     let mut cli = Cli::parse();
 
-    apply_process_hardening();
+    // Logging first so hardening failures (PR_SET_DUMPABLE, RLIMIT_CORE)
+    // are actually reported; the subscriber touches no secret material.
     cli.init_logging();
+    apply_process_hardening();
     if cli.command.is_none() {
-        info!("Starting sigil daemon v{}...", env!("CARGO_PKG_VERSION"));
+        info!(
+            pid = std::process::id(),
+            "Starting sigil daemon v{}...",
+            env!("CARGO_PKG_VERSION")
+        );
     }
 
     let data_dir = cli.resolve_data_dir();
@@ -500,11 +507,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    // Spawn Native IPC server
+    // Spawn Native IPC server with interactive unlock prompting and strict
+    // portal peer authorization enabled (ADR-0009).
     let socket_path = cli.resolve_socket_path();
+    let dbus_socket_path = socket_path.clone();
     let ipc_service = service.clone();
     tokio::spawn(async move {
-        let server = NativeIpcServer::new(socket_path, ipc_service);
+        let server = NativeIpcServer::new(socket_path, ipc_service)
+            .with_interactive_unlock(true)
+            .with_portal_peer_policy(PortalPeerPolicy::from_env());
         if let Err(e) = server.run().await {
             error!("Native IPC server terminated with error: {}", e);
         }
@@ -514,13 +525,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
     logind::spawn_lock_listener(service.clone());
 
     // Setup Secret Service D-Bus interface
-    let secret_service = SecretServiceDbus::new(service.clone());
+    let secret_service =
+        SecretServiceDbus::new(service.clone()).with_socket_path(dbus_socket_path.clone());
     let prompt = Prompt {
         path: zbus::zvariant::OwnedObjectPath::try_from("/org/freedesktop/secrets/prompt/default")
             .unwrap(),
         target_objects: Vec::new(),
         service: service.clone(),
         dismissed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        socket_path: Some(dbus_socket_path),
     };
 
     let default_login_col = Collection {
@@ -529,7 +542,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         sessions: secret_service.sessions.clone(),
     };
 
-    let _conn = connection::Builder::session()?
+    let sessions = secret_service.sessions.clone();
+    let conn = connection::Builder::session()?
         .name("org.freedesktop.secrets")?
         .serve_at("/org/freedesktop/secrets", secret_service)?
         .serve_at("/org/freedesktop/secrets/prompt/default", prompt)?
@@ -543,6 +557,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )?
         .build()
         .await?;
+
+    spawn_session_reaper(conn.clone(), sessions);
+    let _conn = conn;
 
     info!("sigil successfully registered on D-Bus as org.freedesktop.secrets.");
 

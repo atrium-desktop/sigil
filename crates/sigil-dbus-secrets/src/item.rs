@@ -50,12 +50,16 @@ impl Item {
     // libsecret/godbus clients such as gh's go-keyring.
     async fn get_secret(
         &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
         session_path: OwnedObjectPath,
     ) -> Result<(SecretStruct,), crate::error::SecretServiceError> {
         let sessions = self.sessions.read().await;
         let session = sessions.get(&session_path).ok_or_else(|| {
             crate::error::SecretServiceError::InvalidArgs("Session not found".into())
         })?;
+        session
+            .verify_owner(header.sender().map(|s| s.as_str()))
+            .map_err(crate::error::SecretServiceError::Failed)?;
 
         let record = self
             .service
@@ -79,11 +83,18 @@ impl Item {
         },))
     }
 
-    async fn set_secret(&self, secret: SecretStruct) -> zbus::fdo::Result<()> {
+    async fn set_secret(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        secret: SecretStruct,
+    ) -> zbus::fdo::Result<()> {
         let sessions = self.sessions.read().await;
         let session = sessions
             .get(&secret.session)
             .ok_or_else(|| zbus::fdo::Error::InvalidArgs("Session not found".into()))?;
+        session
+            .verify_owner(header.sender().map(|s| s.as_str()))
+            .map_err(zbus::fdo::Error::AccessDenied)?;
 
         let plain = session
             .decrypt(&secret.parameters, &secret.value)
@@ -101,7 +112,7 @@ impl Item {
                 &self.item_id,
                 &current.label,
                 current.attributes,
-                &plain,
+                plain.as_slice(),
                 &secret.content_type,
                 true,
             )

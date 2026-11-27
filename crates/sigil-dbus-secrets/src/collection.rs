@@ -70,6 +70,7 @@ impl Collection {
     async fn create_item(
         &self,
         #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
         properties: HashMap<String, Value<'_>>,
         secret: SecretStruct,
         replace: bool,
@@ -95,6 +96,9 @@ impl Collection {
         let session = sessions
             .get(&secret.session)
             .ok_or_else(|| zbus::fdo::Error::InvalidArgs("Session not found".into()))?;
+        session
+            .verify_owner(header.sender().map(|s| s.as_str()))
+            .map_err(zbus::fdo::Error::AccessDenied)?;
 
         let plain_bytes = session
             .decrypt(&secret.parameters, &secret.value)
@@ -134,7 +138,7 @@ impl Collection {
                 &item_id,
                 &label,
                 attributes,
-                &plain_bytes,
+                plain_bytes.as_slice(),
                 &secret.content_type,
                 true,
             )

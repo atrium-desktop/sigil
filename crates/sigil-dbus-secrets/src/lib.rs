@@ -12,4 +12,4 @@ pub use error::SecretServiceError;
 pub use item::{Item, SecretStruct};
 pub use prompt::{resolve_prompter_bin, Prompt};
 pub use service::SecretServiceDbus;
-pub use session::{Session, SessionAlgorithm};
+pub use session::{spawn_session_reaper, Session, SessionAlgorithm, SessionMap};

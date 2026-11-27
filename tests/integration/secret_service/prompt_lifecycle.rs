@@ -1,21 +1,20 @@
 use futures_util::StreamExt;
 use sigil_dbus_secrets::SecretServiceDbus;
+use sigil_test_support::TestDir;
+use sigil_tests::{begin, private_bus};
 use sigil_vault::{FileVaultStore, SigilService};
 use std::ops::Deref;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 #[tokio::test]
 async fn test_dbus_prompt_lifecycle_dismiss_and_complete() {
-    let dir = std::env::temp_dir().join(format!(
-        "sigil_prompt_test_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let _t =
+        begin("secret_service::prompt_lifecycle::test_dbus_prompt_lifecycle_dismiss_and_complete");
+    let Some(bus) = private_bus() else {
+        return;
+    };
+    let scratch = TestDir::new("prompt-lifecycle");
+    let dir = scratch.path().to_path_buf();
 
     let store = FileVaultStore::new(dir.clone());
     // Provision vault so it has data
@@ -29,7 +28,7 @@ async fn test_dbus_prompt_lifecycle_dismiss_and_complete() {
     let service_path = "/org/freedesktop/secrets";
 
     // Service side connection hosting org.freedesktop.secrets
-    let _server_conn = zbus::connection::Builder::session()
+    let _server_conn = zbus::connection::Builder::address(bus.address())
         .unwrap()
         .name(bus_name.clone())
         .unwrap()
@@ -40,7 +39,7 @@ async fn test_dbus_prompt_lifecycle_dismiss_and_complete() {
         .unwrap();
 
     // Client side connection (distinct peer on session bus)
-    let client_conn = zbus::connection::Builder::session()
+    let client_conn = zbus::connection::Builder::address(bus.address())
         .unwrap()
         .build()
         .await
@@ -176,6 +175,4 @@ async fn test_dbus_prompt_lifecycle_dismiss_and_complete() {
     } else {
         panic!("Result must be an array");
     }
-
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -17,12 +17,9 @@ sigil-ipc = { path = "../sigil-ipc", default-features = false }
 tokio = { workspace = true, features = ["net", "io-util", "sync", "time"], optional = true }
 thiserror = { workspace = true }
 zeroize = { workspace = true, features = ["derive"] }
-tracing = { workspace = true }
 
 [dev-dependencies]
-sigil-crypto = { path = "../sigil-crypto" }
+# Cross-crate client tests live in the workspace-root `tests/` framework.
 sigil-vault = { path = "../sigil-vault" }
 sigil-ipc-server = { path = "../sigil-ipc-server" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-zbus = { workspace = true }
-libc = { workspace = true }

@@ -3,7 +3,7 @@ id: ADR-0005
 title: "DocGov Decoupling, Flat Standards Suite, and Documentation Topology Modernization"
 status: accepted
 date: 2026-10-30
-scope: architecture/governance, docs/dev, agent/directives
+scope: architecture/governance, docs/dev
 superseded_by: null
 negative_knowledge: true
 ---
@@ -22,7 +22,7 @@ negative_knowledge: true
 The repository was previously burdened with external documentation governance bureaucracy:
 
 1. **Invasive Upstream Tooling (`docgov`)**:
-   An external meta-framework tool (`docgov`) was introduced alongside a deep mirror directory `docs/governance/documentation/{core,profiles}/`. This imported pseudo-academic taxonomies, rigid linter restrictions, and artificial comment-block boundaries (`<!-- BEGIN/END DOCGOV DIRECTIVES -->`) in `AGENTS.md`.
+   An external meta-framework tool (`docgov`) was introduced alongside a deep mirror directory `docs/governance/documentation/{core,profiles}/`. This imported pseudo-academic taxonomies, rigid linter restrictions, and artificial comment-block boundaries (`<!-- BEGIN/END DOCGOV DIRECTIVES -->`).
 2. **The "Junk Drawer" Hierarchy**:
    The multi-layered `docs/governance/documentation/core/` and `profiles/` directory structure acted as an over-engineered junk drawer, adding navigation friction while offering zero value to Sigil's core desktop credential infrastructure.
 3. **Incomplete Diátaxis Layout**:
@@ -50,16 +50,12 @@ The repository was previously burdened with external documentation governance bu
 - Re-home all engineering, architectural, and quality standards directly into `docs/dev/standards/` as a flat, high-cohesion, native suite.
 - Re-architect `docs/dev/` with a living subsystem blueprint (`docs/dev/subsystems.md`), consolidated development guides, and incident postmortem standards.
 
-### 2. Streamlining `AGENTS.md`
-- Strip the artificial `<!-- BEGIN DOCGOV DIRECTIVES -->` boundaries.
-- Re-architect `AGENTS.md` into direct, actionable engineering guidelines prioritizing workspace boundaries, memory-first hardening, type-driven correctness, and testing discipline.
-
-### 3. Establishing `docs/tutorials/`
+### 2. Establishing `docs/tutorials/`
 - Introduce `docs/tutorials/getting-started.md` and `docs/tutorials/index.md` to complete the Diátaxis four-quadrant information architecture.
 
-### 4. Audience Firewall and Root Whitelist
+### 3. Audience Firewall and Root Whitelist
 - Enforce the one-way visibility boundary: public user documentation never links into `docs/dev/**`.
-- Restrict repository root markdown files strictly to `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `AGENTS.md`, `LICENSE`, and `SECURITY.md`.
+- Restrict repository root markdown files strictly to `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `LICENSE`, and `SECURITY.md`.
 
 ---
 
@@ -80,7 +76,7 @@ The repository was previously burdened with external documentation governance bu
 
 ### 1. Retaining `docgov` While Pruning Rules
 - **Why considered**: Attempting to keep the external binary while disabling rules in `.docgov.yml`.
-- **Why rejected**: Perpetuates dependency on an external protocol tool that mandates invasive boundary comments in `AGENTS.md` and generates redundant mirror directories. Native Rust toolchains already provide sufficient verification.
+- **Why rejected**: Perpetuates dependency on an external protocol tool that mandates invasive boundary comments and generates redundant mirror directories. Native Rust toolchains already provide sufficient verification.
 
 ### 2. Renaming `docs/governance/documentation/core` to `docs/governance/core`
 - **Why considered**: Reducing directory depth while keeping the governance structure.
@@ -91,5 +87,4 @@ The repository was previously burdened with external documentation governance bu
 ## Links
 
 - Related Standards: [Standards Suite](../dev/standards/README.md), [Taxonomy](../dev/standards/taxonomy.md), [Architecture](../dev/standards/architecture.md)
-- Related Agent Directives: [AGENTS.md](../../AGENTS.md)
 - ADR Index: [ADR Index](index.md)

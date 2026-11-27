@@ -7,6 +7,8 @@
 //! gh's go-keyring/godbus then fail to decode the reply. This test pins the
 //! on-the-wire signature so the bug cannot silently regress.
 
+use sigil_test_support::TestDir;
+use sigil_tests::{begin, private_bus};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -17,16 +19,12 @@ use zbus::zvariant::OwnedObjectPath;
 
 #[tokio::test]
 async fn get_secret_reply_is_a_single_struct() {
-    let dir = std::env::temp_dir().join(format!(
-        "sigil_get_secret_wire_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let _t = begin("secret_service::get_secret_wire::get_secret_reply_is_a_single_struct");
+    let Some(bus) = private_bus() else {
+        return;
+    };
+    let scratch = TestDir::new("get-secret-wire");
+    let dir = scratch.path().to_path_buf();
 
     let service = SigilService::new(FileVaultStore::new(dir.clone()));
     let service_for_lock = service.clone();
@@ -64,7 +62,7 @@ async fn get_secret_reply_is_a_single_struct() {
 
     let name = format!("com.example.SigilGetSecretTest{}", std::process::id());
     let item_path = "/org/freedesktop/secrets/collection/login/item_1";
-    let conn = zbus::connection::Builder::session()
+    let conn = zbus::connection::Builder::address(bus.address())
         .unwrap()
         .name(name.clone())
         .unwrap()
@@ -114,6 +112,4 @@ async fn get_secret_reply_is_a_single_struct() {
         "Error must indicate IsLocked, got: {}",
         err_str
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -34,7 +34,12 @@ Sigil organizes its Cargo workspace into five concentric layers ([ADR-0006](../.
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Physical layout**: All crates reside within `crates/*`. Zero crates reside directly at the workspace root.
+**Physical layout**: All production crates reside within `crates/*`. The single exception is the workspace-root test framework `tests/` (package `sigil-tests`, [ADR-0010](../../adr/0010-workspace-root-test-framework-and-hermetic-test-invariants.md)).
+
+**Dev-only crates** sit outside the five layers and may never appear under `[dependencies]` of a production crate:
+
+- `crates/sigil-test-support`: shared test infrastructure (scratch dirs, watchdog, CPU accounting, child-process guards, private D-Bus). It depends on no Sigil crate, so any layer may use it as a `[dev-dependencies]` entry without creating a cycle.
+- `tests/` (`sigil-tests`): the workspace `integration` and `e2e` suites ([Testing Guide](../testing.md)). It depends on production crates; nothing depends on it.
 
 ---
 

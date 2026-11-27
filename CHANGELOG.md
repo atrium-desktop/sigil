@@ -2,11 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.4.3] - 2026-11-27
 
 ### Build
 - Adopted Optics `v0.0.90` (ADR-0174 pure graphics/UI core, ADR-0175 Frame API consolidation). `sigil-prompter` uses the consolidated widget API: `column()`, `label_with(&LabelOpts)`, `textedit(&TextEditOpts { password, placeholder, .. })`, and `button_with_variant(ButtonVariant::{Primary, Subtle})`. It depends on `optics-ui` directly for these option types, which `optics-app` does not re-export.
 - `sigil-prompter/build.rs` now calls upstream `optics_build::relay_rpaths` instead of its own copy of the rpath relay.
+- Restored the local Cargo `[patch]` in `.cargo/optics-local.toml` so `dev` resolves Optics Rust bindings and C libraries from the same `../optics` commit. `.githooks/pre-commit` is read-only and refuses staged `Cargo.lock` edits and release version bumps while the patch is active. The primary `main` worktree owns the canonical `Cargo.lock`.
 - CI and release workflows build Optics `v0.0.90` and no longer install `libpng-dev`/`libjpeg-dev`. Optics dropped those codecs when it removed `scene`.
 
 ### Fixed

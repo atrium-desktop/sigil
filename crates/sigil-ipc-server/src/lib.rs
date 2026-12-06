@@ -245,9 +245,22 @@ fn response_kind(resp: &IpcResponse) -> &'static str {
     }
 }
 
-fn has_graphical_display() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GraphicalDisplay {
+    /// `WAYLAND_DISPLAY` is already present in this process's environment.
+    Inherited,
+    /// Discovered a live Wayland compositor socket in `$XDG_RUNTIME_DIR` when
+    /// `sigil.service` was socket-activated before `graphical-session.target`.
+    WaylandSocket(std::ffi::OsString),
+}
+
+fn resolve_graphical_display() -> Option<GraphicalDisplay> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
         || std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
+    {
+        return Some(GraphicalDisplay::Inherited);
+    }
+    sigil_vault::discover_live_wayland_socket().map(GraphicalDisplay::WaylandSocket)
 }
 
 /// Shared state for one active single-flight `sigil-prompter` session.
@@ -336,13 +349,21 @@ impl UnlockCoordinator {
         if !self.config.enabled {
             return Some(UnlockOutcome::Unavailable);
         }
-        if self.config.require_display && !has_graphical_display() {
-            debug!(
-                "Native IPC interactive unlock skipped: no graphical display \
-                 (WAYLAND_DISPLAY / DISPLAY unset)"
-            );
-            return Some(UnlockOutcome::Unavailable);
-        }
+        let discovered_wayland = if self.config.require_display {
+            match resolve_graphical_display() {
+                Some(GraphicalDisplay::Inherited) => None,
+                Some(GraphicalDisplay::WaylandSocket(sock)) => Some(sock),
+                None => {
+                    debug!(
+                        "Native IPC interactive unlock skipped: no graphical display \
+                         (WAYLAND_DISPLAY / DISPLAY unset and no wayland-* socket in XDG_RUNTIME_DIR)"
+                    );
+                    return Some(UnlockOutcome::Unavailable);
+                }
+            }
+        } else {
+            None
+        };
         let Some(prompter_bin) = self
             .config
             .prompter_bin
@@ -356,7 +377,7 @@ impl UnlockCoordinator {
             return Some(UnlockOutcome::Unavailable);
         };
 
-        let flight = self.join_or_start_flight(service.clone(), prompter_bin);
+        let flight = self.join_or_start_flight(service.clone(), prompter_bin, discovered_wayland);
         let _guard = WaiterGuard {
             flight: Arc::clone(&flight),
         };
@@ -378,6 +399,7 @@ impl UnlockCoordinator {
         &self,
         service: SigilService,
         prompter_bin: PathBuf,
+        discovered_wayland: Option<std::ffi::OsString>,
     ) -> Arc<SharedFlight> {
         let mut slot = self.flight.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = slot.as_ref() {
@@ -414,6 +436,7 @@ impl UnlockCoordinator {
                     service,
                     socket_path,
                     prompter_bin,
+                    discovered_wayland,
                     timeout,
                     cancel_rx,
                 )
@@ -459,6 +482,7 @@ async fn run_single_flight_prompter(
     service: SigilService,
     socket_path: PathBuf,
     prompter_bin: PathBuf,
+    discovered_wayland: Option<std::ffi::OsString>,
     timeout: Duration,
     mut cancel_rx: watch::Receiver<bool>,
 ) -> UnlockOutcome {
@@ -477,6 +501,9 @@ async fn run_single_flight_prompter(
     // Bind the prompter explicitly to this daemon's socket so custom
     // `--socket-path` / isolated instances always receive the unlock frame.
     cmd.env("SIGIL_SOCKET_PATH", &socket_path);
+    if let Some(ref wayland_display) = discovered_wayland {
+        cmd.env("WAYLAND_DISPLAY", wayland_display);
+    }
     cmd.kill_on_drop(true);
 
     let mut child = match cmd.spawn() {

@@ -19,6 +19,16 @@ fn current_timestamp() -> u64 {
 }
 
 #[derive(Clone, Debug)]
+pub struct ItemMetadata {
+    pub id: String,
+    pub label: String,
+    pub attributes: HashMap<String, String>,
+    pub content_type: String,
+    pub created_at: u64,
+    pub modified_at: u64,
+}
+
+#[derive(Clone, Debug)]
 pub struct ItemRecord {
     pub id: String,
     pub label: String,
@@ -27,6 +37,19 @@ pub struct ItemRecord {
     pub content_type: String,
     pub created_at: u64,
     pub modified_at: u64,
+}
+
+impl ItemRecord {
+    pub fn metadata(&self) -> ItemMetadata {
+        ItemMetadata {
+            id: self.id.clone(),
+            label: self.label.clone(),
+            attributes: self.attributes.clone(),
+            content_type: self.content_type.clone(),
+            created_at: self.created_at,
+            modified_at: self.modified_at,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -106,11 +129,17 @@ impl SigilService {
         if inner.locked_key.take().is_some() {
             info!("Master key cleared from LockedMemoryBox. Credential service locked.");
         }
+        // Wipe all secret payloads while retaining non-secret item metadata
+        // (id, label, attributes) so Secret Service `SearchItems` can report
+        // matched locked items per the Freedesktop Secret Service spec instead
+        // of returning `([], [])` and causing clients like Chromium/libsecret
+        // to assume no keyring entry exists.
         for col in inner.collections.values_mut() {
             for item in col.items.values_mut() {
                 item.encrypted_secret.zeroize();
+                item.encrypted_secret.clear();
+                item.encrypted_secret.shrink_to_fit();
             }
-            col.items.clear();
         }
         Ok(())
     }
@@ -265,6 +294,12 @@ impl SigilService {
 
     pub async fn create_collection(&self, id: &str, label: &str) -> Result<()> {
         let mut inner = self.inner.write().await;
+        // Collection changes are persisted under the master key; while locked
+        // they could only live in memory and would be discarded by the next
+        // unlock, which reloads the vault from disk.
+        if inner.locked_key.is_none() {
+            return Err(SigilError::Locked);
+        }
         if inner.collections.contains_key(id) {
             return Err(SigilError::AlreadyExists(format!(
                 "Collection {id} already exists"
@@ -287,6 +322,9 @@ impl SigilService {
 
     pub async fn update_collection_label(&self, id: &str, new_label: &str) -> Result<()> {
         let mut inner = self.inner.write().await;
+        if inner.locked_key.is_none() {
+            return Err(SigilError::Locked);
+        }
         let col = inner
             .collections
             .get_mut(id)
@@ -299,11 +337,33 @@ impl SigilService {
 
     pub async fn delete_collection(&self, id: &str) -> Result<()> {
         let mut inner = self.inner.write().await;
+        if inner.locked_key.is_none() {
+            return Err(SigilError::Locked);
+        }
         if inner.collections.remove(id).is_none() {
             return Err(SigilError::NotFound(format!("Collection {id} not found")));
         }
         self.save_locked(&mut inner)?;
         Ok(())
+    }
+
+    /// Returns non-secret item metadata (label, attributes, timestamps) even
+    /// while the vault is locked so Secret Service clients can inspect locked
+    /// search results prior to calling `Service.Unlock`.
+    pub async fn get_item_metadata(
+        &self,
+        collection_id: &str,
+        item_id: &str,
+    ) -> Result<ItemMetadata> {
+        let inner = self.inner.read().await;
+        let col = inner
+            .collections
+            .get(collection_id)
+            .ok_or_else(|| SigilError::NotFound(format!("Collection {collection_id} not found")))?;
+        col.items
+            .get(item_id)
+            .map(ItemRecord::metadata)
+            .ok_or_else(|| SigilError::NotFound(format!("Item {item_id} not found")))
     }
 
     pub async fn get_item(&self, collection_id: &str, item_id: &str) -> Result<ItemRecord> {
@@ -417,15 +477,16 @@ impl SigilService {
         Ok(())
     }
 
-    pub async fn search_items(
+    /// Searches items by attributes regardless of lock state, returning
+    /// `(is_locked, matches)` so the Secret Service D-Bus adapter can place
+    /// results into `(unlocked, locked)` per the Freedesktop specification.
+    pub async fn search_items_with_lock_state(
         &self,
         collection_id: Option<&str>,
         attributes: &HashMap<String, String>,
-    ) -> Result<Vec<(String, String)>> {
+    ) -> (bool, Vec<(String, String)>) {
         let inner = self.inner.read().await;
-        if inner.locked_key.is_none() {
-            return Err(SigilError::Locked);
-        }
+        let is_locked = inner.locked_key.is_none();
 
         let mut matches = Vec::new();
         let target_collections: Vec<&CollectionRecord> = match collection_id {
@@ -444,6 +505,20 @@ impl SigilService {
             }
         }
 
+        (is_locked, matches)
+    }
+
+    pub async fn search_items(
+        &self,
+        collection_id: Option<&str>,
+        attributes: &HashMap<String, String>,
+    ) -> Result<Vec<(String, String)>> {
+        let (is_locked, matches) = self
+            .search_items_with_lock_state(collection_id, attributes)
+            .await;
+        if is_locked {
+            return Err(SigilError::Locked);
+        }
         Ok(matches)
     }
 

@@ -10,12 +10,12 @@ on:
 env:
   CARGO_TERM_COLOR: always
   # The pinned Optics version. Keep this in lockstep with Cargo.toml.
-  OPTICS_TAG: v0.0.90
+  OPTICS_TAG: v0.0.100
 
 jobs:
   check-and-test:
     name: Lint, Test & Build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       OPTICS_SOURCE_DIR: ${{ github.workspace }}/optics
       OPTICS_BUILD_DIR: ${{ github.workspace }}/optics/build
@@ -66,19 +66,28 @@ jobs:
             libfribidi-dev \
             libglib2.0-dev \
             libsystemd-dev \
-            meson \
             ninja-build \
             pkg-config \
             binutils \
-            wget \
-            gnupg \
-            lsb-release \
-            software-properties-common
-          # Optics v0.0.90 requires a C23 compiler with #embed (Clang >= 19).
-          wget -q https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          sudo ./llvm.sh 19
-          sudo apt-get install -y --no-install-recommends clang-19 libclang-19-dev
+            curl \
+            clang-19 \
+            libclang-19-dev \
+            spirv-tools \
+            python3-pip
+          # Optics requires a C23 compiler with #embed (Clang >= 19, from the
+          # Ubuntu 24.04 archive) and Meson >= 1.8 (the archive ships 1.3).
+          sudo python3 -m pip install --break-system-packages --ignore-installed 'meson>=1.8.0'
+
+      # Optics compiles its shaders at build time through optics-sc, which
+      # requires slangc and spirv-val (ADR-0197). Keep SLANG_VER in step with
+      # the Optics CI.
+      - name: Install Slang compiler
+        run: |
+          SLANG_VER="2026.21"
+          curl -sSfL "https://github.com/shader-slang/slang/releases/download/v${SLANG_VER}/slang-${SLANG_VER}-linux-x86_64.tar.gz" | sudo tar -xz -C /usr/local
+          sudo ldconfig
+          slangc -v
+          spirv-val --version
 
       - name: Build pinned Optics C stack
         env:

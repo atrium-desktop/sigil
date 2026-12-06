@@ -171,18 +171,12 @@ impl SecretServiceDbus {
         #[zbus(connection)] conn: &zbus::Connection,
         attributes: HashMap<String, String>,
     ) -> zbus::fdo::Result<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>)> {
-        let is_locked = self.service.is_locked().await;
-        if is_locked {
-            return Ok((Vec::new(), Vec::new()));
-        }
-
-        let matches = self
+        let (is_locked, matches) = self
             .service
-            .search_items(None, &attributes)
-            .await
-            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+            .search_items_with_lock_state(None, &attributes)
+            .await;
 
-        let mut unlocked = Vec::new();
+        let mut paths = Vec::new();
         for (col_id, item_id) in matches {
             if let Ok(p) = OwnedObjectPath::try_from(format!(
                 "/org/freedesktop/secrets/collection/{col_id}/{item_id}"
@@ -194,11 +188,15 @@ impl SecretServiceDbus {
                     sessions: self.sessions.clone(),
                 };
                 let _ = conn.object_server().at(&p, item_obj).await;
-                unlocked.push(p);
+                paths.push(p);
             }
         }
 
-        Ok((unlocked, Vec::new()))
+        if is_locked {
+            Ok((Vec::new(), paths))
+        } else {
+            Ok((paths, Vec::new()))
+        }
     }
 
     async fn unlock(

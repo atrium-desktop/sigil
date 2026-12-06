@@ -43,11 +43,10 @@ impl Collection {
         #[zbus(connection)] conn: &zbus::Connection,
         attributes: HashMap<String, String>,
     ) -> zbus::fdo::Result<Vec<OwnedObjectPath>> {
-        let matches = self
+        let (_is_locked, matches) = self
             .service
-            .search_items(Some(&self.id), &attributes)
-            .await
-            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+            .search_items_with_lock_state(Some(&self.id), &attributes)
+            .await;
 
         let mut paths = Vec::new();
         for (col_id, item_id) in matches {
@@ -74,7 +73,13 @@ impl Collection {
         properties: HashMap<String, Value<'_>>,
         secret: SecretStruct,
         replace: bool,
-    ) -> zbus::fdo::Result<(OwnedObjectPath, OwnedObjectPath)> {
+    ) -> std::result::Result<(OwnedObjectPath, OwnedObjectPath), crate::error::SecretServiceError>
+    {
+        if self.service.is_locked().await {
+            return Err(crate::error::SecretServiceError::IsLocked(
+                "Collection is locked".into(),
+            ));
+        }
         let label = properties
             .get("org.freedesktop.Secret.Item.Label")
             .and_then(|v| match v {
@@ -93,16 +98,16 @@ impl Collection {
         }
 
         let sessions = self.sessions.read().await;
-        let session = sessions
-            .get(&secret.session)
-            .ok_or_else(|| zbus::fdo::Error::InvalidArgs("Session not found".into()))?;
+        let session = sessions.get(&secret.session).ok_or_else(|| {
+            crate::error::SecretServiceError::InvalidArgs("Session not found".into())
+        })?;
         session
             .verify_owner(header.sender().map(|s| s.as_str()))
-            .map_err(zbus::fdo::Error::AccessDenied)?;
+            .map_err(crate::error::SecretServiceError::Failed)?;
 
         let plain_bytes = session
             .decrypt(&secret.parameters, &secret.value)
-            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+            .map_err(|e| crate::error::SecretServiceError::Failed(e.to_string()))?;
 
         // Per the Secret Service spec, when `replace` is set the service must
         // replace an item that already has the same attribute values instead of
@@ -142,14 +147,13 @@ impl Collection {
                 &secret.content_type,
                 true,
             )
-            .await
-            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+            .await?;
 
         let item_path = OwnedObjectPath::try_from(format!(
             "/org/freedesktop/secrets/collection/{}/{item_id}",
             self.id
         ))
-        .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        .map_err(|e| crate::error::SecretServiceError::Failed(e.to_string()))?;
 
         let item_obj = Item {
             collection_id: self.id.clone(),

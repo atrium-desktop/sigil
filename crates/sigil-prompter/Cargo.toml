@@ -1,14 +1,13 @@
 [package]
 name = "sigil-prompter"
 version.workspace = true
-edition = "2021"
+edition.workspace = true
 license.workspace = true
 
 [dependencies]
 sigil-types = { path = "../sigil-types" }
 sigil-client = { path = "../sigil-client", default-features = false, features = ["sync"] }
 optics-app = { workspace = true }
-optics-ui = { workspace = true }
 clap = { workspace = true }
 
 [build-dependencies]

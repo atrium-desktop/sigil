@@ -17,7 +17,7 @@
 # `.cargo/`). Keep the sibling layout:
 #
 #   projects/
-#   ├── sigil-dev/  ← this worktree
+#   ├── sigil-local/  ← this worktree
 #   └── optics/     ← source checkout with build/meson-uninstalled
 #
 # Add local build/toolchain overrides (`build.rustc-wrapper`, target linker)

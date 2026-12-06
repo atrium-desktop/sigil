@@ -1,6 +1,6 @@
 pub mod state;
 
-pub use state::{CollectionRecord, ItemRecord, SigilService};
+pub use state::{CollectionRecord, ItemMetadata, ItemRecord, SigilService};
 
 #[cfg(test)]
 mod tests {
@@ -9,6 +9,46 @@ mod tests {
     use crate::domain::{LockState, Namespace, Purpose, Subject};
     use crate::store::FileVaultStore;
     use std::collections::HashMap;
+
+    #[tokio::test]
+    async fn collection_changes_are_refused_while_locked() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("sigil_svc_locked_cols_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let service = SigilService::new(FileVaultStore::new(temp_dir.clone()));
+        let key = MasterKey::generate();
+        let key_bytes = *key.as_bytes();
+
+        service.unlock_with_master_key(key).await.unwrap();
+        service.create_collection("work", "Work").await.unwrap();
+        service.lock().await.unwrap();
+
+        use crate::domain::SigilError;
+        assert!(matches!(
+            service.create_collection("new", "New").await,
+            Err(SigilError::Locked)
+        ));
+        assert!(matches!(
+            service.update_collection_label("work", "Renamed").await,
+            Err(SigilError::Locked)
+        ));
+        assert!(matches!(
+            service.delete_collection("work").await,
+            Err(SigilError::Locked)
+        ));
+
+        // Nothing changed on disk or in memory: unlock reloads the same state.
+        service
+            .unlock_with_master_key(MasterKey::new(key_bytes))
+            .await
+            .unwrap();
+        let ids = service.get_collection_ids().await;
+        assert!(ids.contains(&"work".to_string()));
+        assert!(!ids.contains(&"new".to_string()));
+        assert_eq!(service.get_collection("work").await.unwrap().label, "Work");
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 
     #[tokio::test]
     async fn test_service_lifecycle_and_crud() {
@@ -80,6 +120,19 @@ mod tests {
         service.lock().await.unwrap();
         assert!(service.is_locked().await);
         assert!(service.get_item("login", "item-1").await.is_err());
+        assert!(service.get_item_secret("login", "item-1").await.is_err());
+
+        // Locked metadata index remains searchable for Secret Service `SearchItems`
+        let (is_locked, locked_matches) = service
+            .search_items_with_lock_state(
+                None,
+                &HashMap::from([("service".into(), "github.com".into())]),
+            )
+            .await;
+        assert!(is_locked);
+        assert_eq!(locked_matches, vec![("login".into(), "item-1".into())]);
+        let meta = service.get_item_metadata("login", "item-1").await.unwrap();
+        assert_eq!(meta.label, "Test Label");
 
         // Cleanup
         let _ = std::fs::remove_dir_all(&temp_dir);

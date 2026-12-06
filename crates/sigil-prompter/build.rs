@@ -7,9 +7,9 @@
 //! no rpath is emitted. Windows needs no rpath.
 //!
 //! The link mode comes from the build, not from this script. Sigil's workspace
-//! manifest enables the `static` feature. Linked `dev` worktrees set
+//! manifest enables the `static` feature. Linked `local` worktrees set
 //! `OPTICS_DYNAMIC=1` in `.cargo/config.toml` for shared-library iteration
-//! (`docs/dev/optics-local-development.md`). Release artifacts are checked with
+//! (`docs/dev/local-worktree.md`). Release artifacts are checked with
 //! `scripts/check-optics-link.sh --expect static`.
 
 fn main() {

@@ -25,5 +25,5 @@ This guide provides a rapid setup checklist for developers preparing to work on 
 4. **Next Steps**:
    - For complete build options, debugging tools, and isolated D-Bus execution, see [Development Guide](development.md).
    - For automated testing commands and test tiers, see [Testing Guide](testing.md).
-   - For companion UI engine development, see [Local Optics Development](optics-local-development.md).
+   - For companion UI engine development, see [Local Worktree](local-worktree.md).
    - For architectural and engineering standards, see [Standards Suite](standards/README.md).

@@ -1,8 +1,8 @@
 [package]
 name = "sigil-vault"
 version.workspace = true
-edition = "2021"
-authors = ["Sigil Project"]
+edition.workspace = true
+authors.workspace = true
 description = "Multi-slot envelope storage engine and lifecycle service for sigil"
 license.workspace = true
 

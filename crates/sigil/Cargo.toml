@@ -1,8 +1,8 @@
 [package]
 name = "sigil"
 version.workspace = true
-edition = "2021"
-authors = ["Sigil Project"]
+edition.workspace = true
+authors.workspace = true
 description = "Desktop session credential infrastructure daemon"
 license.workspace = true
 

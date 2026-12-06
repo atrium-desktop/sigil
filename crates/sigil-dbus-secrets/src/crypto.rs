@@ -29,6 +29,24 @@ FFFFFFFFFFFFFFFF";
 
 pub const DH_GENERATOR: u32 = 2;
 
+/// Fixed byte length of the 1024-bit MODP Group 2 prime and shared secret
+/// per RFC 2409 and the Freedesktop Secret Service `dh-ietf1024-sha256-aes128-cbc-pkcs7` spec.
+pub const DH_KEY_LEN: usize = 128;
+
+/// Left-pads big-endian bytes to `DH_KEY_LEN` (128 bytes) so leading zero bytes
+/// are preserved before feeding the DH shared secret into HKDF-SHA256.
+fn pad_dh_secret(raw: &[u8]) -> Result<[u8; DH_KEY_LEN]> {
+    if raw.len() > DH_KEY_LEN {
+        return Err(SessionCryptoError::Failed(
+            "DH shared secret exceeds 128-byte modulus size".into(),
+        ));
+    }
+    let mut padded = [0u8; DH_KEY_LEN];
+    let offset = DH_KEY_LEN - raw.len();
+    padded[offset..].copy_from_slice(raw);
+    Ok(padded)
+}
+
 /// DH-IETF-1024-SHA256 session key negotiator.
 pub struct DhSession {
     private_key_bytes: zeroize::Zeroizing<Vec<u8>>,
@@ -66,15 +84,18 @@ impl DhSession {
 
         let private_key = BigUint::from_bytes_be(&self.private_key_bytes);
         let shared_secret_bn = peer_public.modpow(&private_key, &prime);
-        let mut shared_secret_bytes = shared_secret_bn.to_bytes_be();
+        let mut raw_secret = shared_secret_bn.to_bytes_be();
+        let mut padded_secret = pad_dh_secret(&raw_secret)?;
+        raw_secret.zeroize();
 
-        // Secret Service spec: HKDF-SHA256 with no salt and empty info, expand to 16 bytes for AES-128
-        let hk = Hkdf::<Sha256>::new(None, &shared_secret_bytes);
+        // Secret Service spec: HKDF-SHA256 with no salt and empty info over the
+        // 128-byte big-endian zero-padded DH shared secret, expanded to 16 bytes.
+        let hk = Hkdf::<Sha256>::new(None, &padded_secret);
         let mut aes_key = [0u8; 16];
         let res = hk
             .expand(&[], &mut aes_key)
             .map_err(|e| SessionCryptoError::Failed(format!("HKDF expand failed: {e}")));
-        shared_secret_bytes.zeroize();
+        padded_secret.zeroize();
         res?;
 
         Ok(aes_key)
@@ -143,5 +164,20 @@ mod tests {
         let (iv, ciphertext) = encrypt_secret_service_aes128(&client_key, secret).unwrap();
         let decrypted = decrypt_secret_service_aes128(&server_key, &iv, &ciphertext).unwrap();
         assert_eq!(decrypted.as_slice(), secret);
+    }
+
+    #[test]
+    fn test_dh_secret_left_padded_to_128_bytes() {
+        let short = [0xABu8; 126];
+        let padded = pad_dh_secret(&short).unwrap();
+        assert_eq!(padded.len(), DH_KEY_LEN);
+        assert_eq!(&padded[..2], &[0x00, 0x00]);
+        assert_eq!(&padded[2..], &short);
+
+        let full = [0xCDu8; DH_KEY_LEN];
+        assert_eq!(pad_dh_secret(&full).unwrap(), full);
+
+        let oversized = [0xEFu8; DH_KEY_LEN + 1];
+        assert!(pad_dh_secret(&oversized).is_err());
     }
 }

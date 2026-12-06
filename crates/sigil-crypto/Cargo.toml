@@ -1,8 +1,8 @@
 [package]
 name = "sigil-crypto"
 version.workspace = true
-edition = "2021"
-authors = ["Sigil Project"]
+edition.workspace = true
+authors.workspace = true
 description = "Core vault cryptographic engine, authenticated cipher suites, and memory-locked containers for sigil"
 license.workspace = true
 

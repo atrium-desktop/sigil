@@ -26,7 +26,6 @@ edition = "2021"
 [workspace.dependencies]
 tokio = { version = "1.43", features = ["full"] }
 zbus = "5.4"
-oo7 = "0.6"
 futures-util = "0.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -42,7 +41,6 @@ aes = "0.8"
 cbc = "0.1"
 sha2 = "0.10"
 hkdf = "0.12"
-hmac = "0.12"
 num-bigint = { version = "0.4", features = ["rand"] }
 num-traits = "0.2"
 # Optics stack official Rust bindings. Canonical and production builds
@@ -61,12 +59,9 @@ num-traits = "0.2"
 # `Cargo.lock` out of commits; the primary `main` worktree owns the canonical
 # lockfile. Downstream packagers that explicitly prefer shared system libraries
 # can set `OPTICS_DYNAMIC=1` in the build environment. See
-# docs/dev/optics-local-development.md.
-optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.90", features = ["static"] }
-# Option structs (`LabelOpts`, `TextEditOpts`, `ButtonVariant`) are not
-# re-exported by `optics-app`; `optics-app/static` already forwards to this crate.
-optics-ui = { git = "https://github.com/ming2k/optics", tag = "v0.0.90" }
-optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.90" }
+# docs/dev/local-worktree.md.
+optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.100", features = ["static"] }
+optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.100" }
 libc = "0.2"
 clap = { version = "4.5", features = ["derive", "env"] }
 

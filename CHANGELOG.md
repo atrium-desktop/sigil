@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Build
+- Upgraded Optics pin from `v0.0.90` to `v0.0.100` in `Cargo.toml`, `.github/workflows/ci.yml`, and `.github/workflows/release.yml`. `v0.0.96`–`v0.0.100` need no Sigil source changes: the breaking changes (Rust `Image::import_dmabuf(DmabufImage)`, `DeviceFeatures::DMABUF*`, new planar `Format` variants, shader-contract checks) are in gfx APIs `sigil-prompter` does not use.
+- Repaired the CI, release, and canary workflows, which had failed since `v1.4.1`: the third-party `llvm.sh` installer needs `apt-key`, which current runner images no longer ship. The workflows now pin `ubuntu-24.04` and install `clang-19`/`libclang-19-dev` from the Ubuntu archive, Meson `>= 1.8` from PyPI (the archive ships 1.3), `spirv-tools`, and the Slang compiler (`2026.21`, matching Optics CI). Optics has required `slangc` since its offline shader build and `spirv-val` since ADR-0197 (`optics-sc`).
+- Followed Optics ADR-0176 (retire the `optics` facade crate) and narrowed `optics-app` root re-exports (`v0.0.91`). `sigil-prompter` depends on `optics-app` alone and reaches UI types through `optics_app::ui`. The direct `optics-ui` dependency added in 1.4.3 is gone. `optics-app/static` and `DEP_OPTICS_APP_RS_RPATHS` already cover `ui`.
+- Adapted `sigil-prompter` to Optics `v0.0.92`–`v0.0.95` APIs: per-edge `Insets` (`.padding()`), safe `Input::pressed_keys()`, fluent widget builders (`Frame::text`, `Frame::field`, `Frame::action`) with SemiBold weight tier and wrapped error text, and `Frame::announce` live-region announcements on unlock errors.
+- Added the `Optics canary` workflow (`.github/workflows/optics-canary.yml`): weekly and on demand, it builds, lints, and tests Sigil against Optics `main` (or any ref) through `.cargo/optics-local.toml`, then verifies both shared and static link modes. It is not a merge gate.
+- Dependency updates for RustSec advisories: `tokio` 1.53.1 → 1.54.1 (RUSTSEC-2026-0386, unsound `AsyncFd` constructors), `rustix` 1.1.4 → 1.1.6 (RUSTSEC-2026-0486), and the yanked `async-executor` 1.14.0 → 1.14.1 and `pin-project-lite` 0.2.17 → 0.2.19. `cargo audit` reports no vulnerabilities; the `zbus_names`/`zvariant`/`zvariant_derive` unmaintained notices have no fixed release yet.
+- Workspace manifest hygiene: member crates inherit `edition` and `authors` from `[workspace.package]`, and the unused `hmac` and `oo7` workspace dependencies are removed.
+
+### Fixed
+- Secret Service `SearchItems` on a locked vault now reports matching items as locked instead of returning `([], [])`, so `libsecret`/Chromium call `Unlock` rather than concluding that `Chrome Safe Storage` does not exist. Locking still wipes every secret payload and the master key; only non-secret metadata (id, label, attributes, timestamps) stays indexed (ADR-0011).
+- `dh-ietf1024-sha256-aes128-cbc-pkcs7` sessions left-pad the DH shared secret to 128 bytes before HKDF, fixing the ~1/256 handshakes that derived a different AES key than `libsecret` (ADR-0011).
+- Interactive unlock no longer fast-fails when `sigil` is socket-activated before the graphical session exports `WAYLAND_DISPLAY`: `sigil` finds a live `wayland-*` compositor socket in `$XDG_RUNTIME_DIR` (stale sockets are skipped through their `.lock` file) and passes it to the prompter (ADR-0011).
+- The `logind` lock listener resolves the user's display session through `GetUserByPID` when `sigil` runs under `user@UID.service`, where `GetSessionByPID` returns `NoSessionForPID` (ADR-0011).
+- Creating, renaming, or deleting a collection while the vault is locked now fails with `Locked`. Previously the change was reported as successful but never persisted, and the next unlock silently discarded it.
+
+### Testing
+- `sigil-test-support`: new `cpu::ThreadRegistry` meters CPU over the threads of one runtime. The interactive-unlock busy-spin test uses it, so tests running concurrently in the same process (plain `cargo test`) are no longer charged to it; an injected spin still fails it.
+
+### Documentation
+- Added ADR-0011 and renamed `docs/dev/optics-local-development.md` to `docs/dev/local-worktree.md`.
+
 ## [1.4.3] - 2026-11-27
 
 ### Build

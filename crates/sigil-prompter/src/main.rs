@@ -1,6 +1,6 @@
 use clap::Parser;
-use optics_app::{key, window, Application, Config, Frame, Input, Style, TextBuf};
-use optics_ui::{ButtonVariant, LabelOpts, TextEditOpts};
+use optics_app::ui::{key, AnnouncementPriority, TextBuf};
+use optics_app::{window, Application, Config, Frame, Input};
 use sigil_client::SigilSyncClient;
 
 /// Interactive graphical credential prompter for Sigil vault.
@@ -29,6 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 struct PrompterState {
     password: TextBuf,
     error_message: Option<&'static str>,
+    pending_announcement: Option<&'static str>,
 }
 
 impl PrompterState {
@@ -36,14 +37,20 @@ impl PrompterState {
         Self {
             password: TextBuf::new(256, ""),
             error_message: None,
+            pending_announcement: None,
         }
+    }
+
+    fn set_error(&mut self, msg: &'static str) {
+        self.error_message = Some(msg);
+        self.pending_announcement = Some(msg);
     }
 
     fn submit(&mut self) {
         let text = self.password.as_str();
         let pwd = text.trim();
         if pwd.is_empty() {
-            self.error_message = Some("Password cannot be empty.");
+            self.set_error("Password cannot be empty.");
         } else {
             let res = send_password(pwd);
             // Immediately wipe password from UI memory buffer with compiler fence
@@ -54,30 +61,34 @@ impl PrompterState {
                     window::window_close();
                 }
                 Err(UnlockError::Desynced) => {
-                    self.error_message =
-                        Some("Vault desynchronized! Run 'sigil recover' in terminal to sync.");
+                    self.set_error(
+                        "Vault desynchronized! Run 'sigil recover' in terminal to sync.",
+                    );
                 }
                 Err(_) => {
-                    self.error_message = Some("Incorrect password. Please try again.");
+                    self.set_error("Incorrect password. Please try again.");
                 }
             }
         }
     }
 
     fn build(&mut self, frame: &mut Frame, input: &Input) {
-        let raw = input.as_raw();
-        for ev in &raw.keys[..raw.key_count as usize] {
-            if !ev.pressed {
-                continue;
-            }
+        for ev in input.pressed_keys() {
             if ev.key == key::ESCAPE {
                 window::window_close();
                 return;
             }
             if ev.key == key::RETURN {
                 self.submit();
+                if let Some(msg) = self.pending_announcement.take() {
+                    frame.announce(msg, AnnouncementPriority::Assertive);
+                }
                 return;
             }
+        }
+
+        if let Some(msg) = self.pending_announcement.take() {
+            frame.announce(msg, AnnouncementPriority::Assertive);
         }
 
         let mut trigger_submit = false;
@@ -85,49 +96,41 @@ impl PrompterState {
 
         frame
             .column()
-            .pad(24.0)
+            .padding(24.0)
             .gap(12.0)
             .items_center()
             .show(|frame| {
-                frame.label_with(
-                    "Enter Vault Password",
-                    &LabelOpts {
-                        size: 18.0,
-                        ..Default::default()
-                    },
-                );
+                frame
+                    .text("Enter Vault Password")
+                    .size(18.0)
+                    .weight(600.0)
+                    .show();
 
                 let muted = frame.theme().fg().with_alpha(160);
-                frame.push_style(Style::new().with_fg(muted));
-                frame.label("Please provide the master password to continue.");
-                frame.pop_style();
+                frame
+                    .text("Please provide the master password to continue.")
+                    .color(muted)
+                    .show();
 
                 frame.spacer(4.0);
 
-                let field = frame.textedit(
-                    "##pwd",
-                    &mut self.password,
-                    &TextEditOpts {
-                        placeholder: Some("Master Password"),
-                        password: true,
-                        ..Default::default()
-                    },
-                );
+                let field = frame
+                    .field("##pwd", &mut self.password)
+                    .placeholder("Master Password")
+                    .password(true)
+                    .show();
                 if field.changed && self.error_message.is_some() {
                     self.error_message = None;
                 }
 
                 if let Some(err) = self.error_message {
                     let err_color = frame.theme().error();
-                    frame.push_style(Style::new().with_fg(err_color));
-                    frame.label_with(
-                        err,
-                        &LabelOpts {
-                            size: 12.0,
-                            ..Default::default()
-                        },
-                    );
-                    frame.pop_style();
+                    frame
+                        .text(err)
+                        .size(12.0)
+                        .color(err_color)
+                        .wrap(true)
+                        .show();
                 } else {
                     frame.spacer(14.0);
                 }
@@ -135,10 +138,10 @@ impl PrompterState {
                 frame.spacer(4.0);
 
                 frame.row().gap(16.0).items_center().show(|frame| {
-                    if frame.button_with_variant("Cancel", ButtonVariant::Subtle) {
+                    if frame.action("Cancel").subtle().show().clicked {
                         trigger_cancel = true;
                     }
-                    if frame.button_with_variant("Unlock", ButtonVariant::Primary) {
+                    if frame.action("Unlock").primary().show().clicked {
                         trigger_submit = true;
                     }
                 });
@@ -148,6 +151,9 @@ impl PrompterState {
             window::window_close();
         } else if trigger_submit {
             self.submit();
+            if let Some(msg) = self.pending_announcement.take() {
+                frame.announce(msg, AnnouncementPriority::Assertive);
+            }
         }
     }
 }
@@ -201,26 +207,27 @@ mod tests {
         Input::new((420.0, 260.0), 1.0 / 60.0)
     }
 
-    fn run_frame(ui: &mut optics_ui::Ui, state: &mut PrompterState, input: &Input) {
+    fn run_frame(ui: &mut optics_app::Ui, state: &mut PrompterState, input: &Input) {
         ui.frame(input, |frame| state.build(frame, input));
     }
 
     #[test]
     fn headless_frames_build_prompt_and_error_states() {
-        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        let mut ui = optics_app::Ui::headless().expect("headless ui");
         let mut state = PrompterState::new();
 
         run_frame(&mut ui, &mut state, &input());
         assert_eq!(state.error_message, None);
 
-        state.error_message = Some("Password cannot be empty.");
+        state.set_error("Password cannot be empty.");
         run_frame(&mut ui, &mut state, &input());
         assert_eq!(state.error_message, Some("Password cannot be empty."));
+        assert_eq!(state.pending_announcement, None);
     }
 
     #[test]
     fn return_key_submits_from_anywhere() {
-        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        let mut ui = optics_app::Ui::headless().expect("headless ui");
         let mut state = PrompterState::new();
         run_frame(&mut ui, &mut state, &input());
 
@@ -228,11 +235,12 @@ mod tests {
         enter.push_key(key::RETURN, true, false);
         run_frame(&mut ui, &mut state, &enter);
         assert_eq!(state.error_message, Some("Password cannot be empty."));
+        assert_eq!(state.pending_announcement, None);
     }
 
     #[test]
     fn escape_key_does_not_submit() {
-        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        let mut ui = optics_app::Ui::headless().expect("headless ui");
         let mut state = PrompterState::new();
         run_frame(&mut ui, &mut state, &input());
 
@@ -244,7 +252,7 @@ mod tests {
 
     #[test]
     fn key_release_is_ignored() {
-        let mut ui = optics_ui::Ui::headless().expect("headless ui");
+        let mut ui = optics_app::Ui::headless().expect("headless ui");
         let mut state = PrompterState::new();
         run_frame(&mut ui, &mut state, &input());
 

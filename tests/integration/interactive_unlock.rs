@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use sigil_client::ClientError;
-use sigil_test_support::{cpu::CpuMeter, poll::wait_until_async};
+use sigil_test_support::{cpu::ThreadRegistry, poll::wait_until_async};
 use sigil_tests::{begin, server::TestServer, TEST_PASSWORD};
 
 const NS: &str = "org.example.integration";
@@ -14,8 +14,24 @@ const NS: &str = "org.example.integration";
 /// Generous: an idle wait is ~0%; the regression was ~100% of a core.
 const IDLE_LIMIT: f64 = 0.30;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn parked_caller_is_idle_and_receives_secret_after_external_unlock() {
+/// Meters only this test's runtime (its workers, blocking pool, and the
+/// `block_on` thread), where the server and the parked caller both run, so
+/// tests running concurrently in the same process are never charged to it.
+#[test]
+fn parked_caller_is_idle_and_receives_secret_after_external_unlock() {
+    let threads = ThreadRegistry::new();
+    threads.register_current();
+    let hook = threads.clone();
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .on_thread_start(move || hook.register_current())
+        .build()
+        .expect("test runtime")
+        .block_on(parked_caller_scenario(threads));
+}
+
+async fn parked_caller_scenario(threads: ThreadRegistry) {
     let _t = begin("interactive_unlock::parked_caller_is_idle_and_receives_secret");
     let spawned = "prompter.spawned";
     let server = TestServer::builder("parked-idle")
@@ -36,11 +52,11 @@ async fn parked_caller_is_idle_and_receives_secret_after_external_unlock() {
     );
 
     // The caller is now parked in wait_for_unlock + wait_for_peer_disconnect.
-    let meter = CpuMeter::current_process();
+    let meter = threads.meter().expect("read runtime thread CPU");
     tokio::time::sleep(Duration::from_millis(800)).await;
     meter.assert_idle(
         IDLE_LIMIT,
-        "process while a caller waits for interactive unlock",
+        "runtime while a caller waits for interactive unlock",
     );
 
     // Unlock out-of-band (as the real prompter does over SIGIL_SOCKET_PATH).

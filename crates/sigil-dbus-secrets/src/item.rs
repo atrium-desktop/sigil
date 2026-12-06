@@ -131,7 +131,7 @@ impl Item {
     async fn label(&self) -> zbus::fdo::Result<String> {
         let record = self
             .service
-            .get_item(&self.collection_id, &self.item_id)
+            .get_item_metadata(&self.collection_id, &self.item_id)
             .await
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
         Ok(record.label)
@@ -170,7 +170,7 @@ impl Item {
     async fn attributes(&self) -> zbus::fdo::Result<HashMap<String, String>> {
         let record = self
             .service
-            .get_item(&self.collection_id, &self.item_id)
+            .get_item_metadata(&self.collection_id, &self.item_id)
             .await
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
         Ok(record.attributes)
@@ -209,7 +209,7 @@ impl Item {
     async fn created(&self) -> zbus::fdo::Result<u64> {
         let record = self
             .service
-            .get_item(&self.collection_id, &self.item_id)
+            .get_item_metadata(&self.collection_id, &self.item_id)
             .await
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
         Ok(record.created_at)
@@ -219,7 +219,7 @@ impl Item {
     async fn modified(&self) -> zbus::fdo::Result<u64> {
         let record = self
             .service
-            .get_item(&self.collection_id, &self.item_id)
+            .get_item_metadata(&self.collection_id, &self.item_id)
             .await
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
         Ok(record.modified_at)

@@ -1,0 +1,145 @@
+name: Optics canary
+
+# Early warning for the next Optics bump: build and test Sigil against Optics
+# `main` instead of the pinned tag. This mirrors the linked local worktree
+# (Cargo `[patch]` to a sibling Optics checkout, shared-library link) so
+# upstream API or link changes surface here before a tag bump, not during it.
+#
+# Not a merge gate: it never runs on pull requests, and a red run means
+# "Optics main has moved", not "Sigil is broken". The canonical lockfile is
+# not touched; the patch rewrites Cargo.lock only inside the runner.
+
+on:
+  schedule:
+    - cron: '17 4 * * 1'   # Mondays 04:17 UTC
+  workflow_dispatch:
+    inputs:
+      optics_ref:
+        description: Optics branch, tag, or commit to test against
+        default: main
+
+concurrency:
+  group: optics-canary
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  OPTICS_REF: ${{ inputs.optics_ref || 'main' }}
+
+jobs:
+  canary:
+    name: Build & test against Optics ${{ inputs.optics_ref || 'main' }}
+    runs-on: ubuntu-24.04
+    env:
+      # bindgen must use the same C23-capable Clang that built Optics.
+      LIBCLANG_PATH: /usr/lib/llvm-19/lib
+      CLANG_PATH: /usr/bin/clang-19
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout Optics ${{ env.OPTICS_REF }}
+        uses: actions/checkout@v4
+        with:
+          repository: ming2k/optics
+          ref: ${{ env.OPTICS_REF }}
+          path: optics
+          token: ${{ secrets.OPTICS_READ_TOKEN || github.token }}
+
+      - name: Record Optics commit
+        run: |
+          echo "Optics ${OPTICS_REF} @ $(git -C optics rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+      # Reuse the developer override verbatim so the canary and a linked
+      # worktree can never disagree on which crates are patched. The only
+      # difference is location: Optics sits inside the workspace here instead
+      # of beside it. The file also sets OPTICS_SOURCE_DIR / OPTICS_BUILD_DIR
+      # and OPTICS_DYNAMIC=1.
+      - name: Enable local Optics patch mode
+        run: |
+          sed 's#\.\./optics#optics#g' .cargo/optics-local.toml > .cargo/config.toml
+          grep -n 'optics' .cargo/config.toml
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            dbus \
+            libdbus-1-dev \
+            libpam0g-dev \
+            libvulkan-dev \
+            libwayland-dev \
+            wayland-protocols \
+            libxkbcommon-dev \
+            libfontconfig-dev \
+            libfreetype-dev \
+            libharfbuzz-dev \
+            libfribidi-dev \
+            libglib2.0-dev \
+            libsystemd-dev \
+            ninja-build \
+            pkg-config \
+            binutils \
+            curl \
+            clang-19 \
+            libclang-19-dev \
+            spirv-tools \
+            python3-pip
+          # Optics requires a C23 compiler with #embed (Clang >= 19, from the
+          # Ubuntu 24.04 archive) and Meson >= 1.8 (the archive ships 1.3).
+          sudo python3 -m pip install --break-system-packages --ignore-installed 'meson>=1.8.0'
+
+      # Optics compiles its shaders at build time through optics-sc, which
+      # requires slangc and spirv-val (ADR-0197). Keep SLANG_VER in step with
+      # the Optics CI.
+      - name: Install Slang compiler
+        run: |
+          SLANG_VER="2026.21"
+          curl -sSfL "https://github.com/shader-slang/slang/releases/download/v${SLANG_VER}/slang-${SLANG_VER}-linux-x86_64.tar.gz" | sudo tar -xz -C /usr/local
+          sudo ldconfig
+          slangc -v
+          spirv-val --version
+
+      - name: Build Optics C stack
+        env:
+          CC: clang-19
+          CXX: clang++-19
+        run: |
+          meson setup optics/build optics \
+            -Dtests=false \
+            -Dexamples=false \
+            -Dbuildtype=release \
+            -Ddefault_library=both
+          meson compile -C optics/build
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
+      # No --locked: the [patch] intentionally re-resolves Optics crates.
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run unit, integration, and end-to-end tests
+        run: cargo nextest run --workspace --profile ci
+        env:
+          SIGIL_TEST_WATCHDOG_SCALE: "2"
+          SIGIL_TEST_REQUIRE_DBUS: "1"
+
+      - name: Verify shared Optics link mode
+        run: |
+          cargo build --release -p sigil-prompter
+          scripts/check-optics-link.sh --expect dynamic target/release/sigil-prompter
+
+      # The release path still links statically; catch archive-only link
+      # breakage (missing transitive libs, link order) before the bump too.
+      - name: Verify static Optics link mode
+        env:
+          OPTICS_DYNAMIC: "0"
+        run: |
+          cargo build --release -p sigil-prompter
+          scripts/check-optics-link.sh --expect static target/release/sigil-prompter

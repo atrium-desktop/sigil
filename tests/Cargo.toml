@@ -1,8 +1,8 @@
 [package]
 name = "sigil-tests"
 version.workspace = true
-edition = "2021"
-authors = ["Sigil Project"]
+edition.workspace = true
+authors.workspace = true
 description = "Workspace integration and end-to-end test suites for Sigil"
 license.workspace = true
 publish = false

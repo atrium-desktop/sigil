@@ -115,4 +115,4 @@ secret-tool search service test
 
 ## 5. Linked Worktree Workflow with Optics
 
-When developing features that touch `sigil-prompter` and its companion C rendering engine **Optics**, use the local Optics integration workflow documented in [`optics-local-development.md`](optics-local-development.md).
+When developing features that touch `sigil-prompter` and its companion C rendering engine **Optics**, use the local Optics integration workflow documented in [`local-worktree.md`](local-worktree.md).

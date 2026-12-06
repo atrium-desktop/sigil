@@ -82,15 +82,22 @@ impl Prompt {
                 return;
             }
 
-            // Pre-flight check: ensure graphical display server is present
-            let has_display =
-                std::env::var("WAYLAND_DISPLAY").is_ok() || std::env::var("DISPLAY").is_ok();
+            // Pre-flight check: ensure graphical display server is present (either
+            // inherited via WAYLAND_DISPLAY/DISPLAY or discovered in XDG_RUNTIME_DIR).
+            let inherited_display = std::env::var_os("WAYLAND_DISPLAY")
+                .is_some_and(|v| !v.is_empty())
+                || std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+            let discovered_wayland = if inherited_display {
+                None
+            } else {
+                sigil_vault::discover_live_wayland_socket()
+            };
 
-            if !has_display {
+            if !inherited_display && discovered_wayland.is_none() {
                 warn!(
                     "org.freedesktop.Secret.Prompt: No graphical display server detected \
-                    (WAYLAND_DISPLAY and DISPLAY unset). Fast-failing prompt request. \
-                    Run 'sigil unlock' in terminal or authenticate via PAM."
+                    (WAYLAND_DISPLAY and DISPLAY unset, no wayland-* socket in XDG_RUNTIME_DIR). \
+                    Fast-failing prompt request. Run 'sigil unlock' in terminal or authenticate via PAM."
                 );
                 // Immediately emit dismissed completed signal and deregister
                 if let Ok(emitter) = zbus::object_server::SignalEmitter::new(&conn, path.as_ref()) {
@@ -113,6 +120,9 @@ impl Prompt {
                     cmd.kill_on_drop(true);
                     if let Some(ref sock) = socket_path {
                         cmd.env("SIGIL_SOCKET_PATH", sock);
+                    }
+                    if let Some(ref wayland_display) = discovered_wayland {
+                        cmd.env("WAYLAND_DISPLAY", wayland_display);
                     }
                     if !win_id.is_empty() {
                         cmd.env("WINDOW_ID", &win_id);

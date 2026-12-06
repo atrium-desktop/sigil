@@ -1,8 +1,8 @@
 [package]
 name = "sigil-client"
 version.workspace = true
-edition = "2021"
-authors = ["Sigil Project"]
+edition.workspace = true
+authors.workspace = true
 description = "Client library for sigil native IPC (sync and async)"
 license.workspace = true
 

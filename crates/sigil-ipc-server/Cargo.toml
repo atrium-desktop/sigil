@@ -1,8 +1,8 @@
 [package]
 name = "sigil-ipc-server"
 version.workspace = true
-edition = "2021"
-authors = ["Sigil Project"]
+edition.workspace = true
+authors.workspace = true
 description = "Native IPC Unix domain socket server and systemd activation adapter for sigil"
 license.workspace = true
 

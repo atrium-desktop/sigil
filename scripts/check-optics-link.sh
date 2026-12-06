@@ -10,7 +10,7 @@
 #                     archives on a static-only tree
 #
 # Sigil's canonical and release builds pin the static mode via `features = ["static"]`;
-# linked dev worktrees override with `OPTICS_DYNAMIC=1` in `.cargo/config.toml`.
+# linked local worktrees override with `OPTICS_DYNAMIC=1` in `.cargo/config.toml`.
 # This script inspects the actual ELF output instead of trusting the intent,
 # and asserts whichever mode the caller requires.
 #

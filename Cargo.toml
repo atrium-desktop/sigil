@@ -18,7 +18,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "1.4.3"
+version = "1.4.4"
 license = "MIT"
 authors = ["Sigil Project"]
 edition = "2021"

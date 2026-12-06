@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.4.4] - 2026-12-06
 
 ### Build
 - Upgraded Optics pin from `v0.0.90` to `v0.0.100` in `Cargo.toml`, `.github/workflows/ci.yml`, and `.github/workflows/release.yml`. `v0.0.96`–`v0.0.100` need no Sigil source changes: the breaking changes (Rust `Image::import_dmabuf(DmabufImage)`, `DeviceFeatures::DMABUF*`, new planar `Format` variants, shader-contract checks) are in gfx APIs `sigil-prompter` does not use.

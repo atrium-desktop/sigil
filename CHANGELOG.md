@@ -21,6 +21,7 @@ All notable changes to this project will be documented in this file.
 - Creating, renaming, or deleting a collection while the vault is locked now fails with `Locked`. Previously the change was reported as successful but never persisted, and the next unlock silently discarded it.
 
 ### Testing
+- `sigil doctor`'s desync-detection test pins its vault directory to `0700`; under umask 022 (CI runners) the permissions warning fired first and the test failed. A new test covers that permissions warning directly.
 - `sigil-test-support`: new `cpu::ThreadRegistry` meters CPU over the threads of one runtime. The interactive-unlock busy-spin test uses it, so tests running concurrently in the same process (plain `cargo test`) are no longer charged to it; an injected spin still fails it.
 
 ### Documentation

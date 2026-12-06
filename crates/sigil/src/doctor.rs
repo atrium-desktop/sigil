@@ -394,6 +394,9 @@ mod tests {
         let _ = fs::remove_dir_all(&temp_dir);
         fs::create_dir_all(&temp_dir).unwrap();
         fs::create_dir_all(temp_dir.join("vault.slots")).unwrap();
+        // Pin the mode: `create_dir_all` honours the process umask, and a 0755
+        // directory (umask 022, as on CI) trips the permissions warning first.
+        fs::set_permissions(&temp_dir, fs::Permissions::from_mode(0o700)).unwrap();
 
         // Write meta with desync_detected = true
         let meta_json = r#"{
@@ -410,6 +413,21 @@ mod tests {
         assert_eq!(res.status, CheckStatus::Fail);
         assert!(res.message.contains("desynchronized"));
         assert!(res.remediation.is_some());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_check_vault_storage_warns_on_open_permissions() {
+        let temp_dir = std::env::temp_dir().join(format!("sigil_doc_perm_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+        fs::set_permissions(&temp_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let res = check_vault_storage(&temp_dir);
+        assert_eq!(res.status, CheckStatus::Warn);
+        assert!(res.message.contains("too open"));
+        assert!(res.remediation.unwrap().starts_with("chmod 0700"));
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

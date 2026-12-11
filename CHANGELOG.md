@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.4.5] - 2026-12-11
+
+### Added
+- **Application-Agnostic Credential Profiles (`sigil profile`, ADR-0012)**: Added `sigil profile record`, `use`, `list` (`ls`), `show`, and `delete` (`rm`) subcommands in Layer 4 (`crates/sigil/src/profile/`) communicating exclusively over DH-encrypted `org.freedesktop.secrets` D-Bus sessions with zero daemon-core changes. Profiles are stored encrypted in a dedicated `sigil_profiles` collection and support before/after snapshot-diff recording (`--save-previous`, `--restore`, `-- <CMD...>`), automatic sync-back of refreshed live tokens on switch (unless `--no-sync`), an untracked-credential overwrite guard (unless `--force`), `--dry-run` previews, and non-secret `show` inspection with SHA-256 fingerprints.
+- **`sigil-prompter` Redesign & Preview Harness**: Modularized `sigil-prompter` into `backend`, `state`, `icons`, and `ui` with non-blocking worker execution so Argon2id key derivation never stalls the UI thread. Added a Password / Recovery Key segmented switcher, automatic desync detection and self-healing recovery flow, inline status banners, reduced-motion-aware error feedback, custom vector icons, Linux process hardening (`PR_SET_DUMPABLE`, `RLIMIT_CORE`, `mlockall`), `--socket <PATH>` CLI override, and a standalone `examples/preview.rs` visual acceptance harness.
+
+### Fixed
+- **Restart-Persistent D-Bus Collection & Item Registration (`sigil-dbus-secrets`, ADR-0012)**: Added an idempotent `sync_dbus_objects()` registrar invoked on daemon startup, `Service.OpenSession`, `Service.Unlock`, `Prompt.Completed`, and reactively via `SigilService::subscribe_unlock()` (covering PAM, native IPC, and recovery unlocks) so all persisted collections and `Collection.Items` object paths remain immediately addressable on the D-Bus `ObjectServer`.
+
+### Build
+- Upgraded Optics pin from `v0.0.101` to `v0.0.106` in `Cargo.toml`, `.github/workflows/ci.yml`, and `.github/workflows/release.yml`, adopting analytic shadows, motion presets, shared keymap/native text-editing improvements, and partial-paint/Wayland pacing optimizations.
+- Updated `serde_json` to `1.0.157` and replaced yanked `serde`/`serde_core`/`serde_derive` `1.0.229` → `1.0.230`. `cargo audit` reports no vulnerabilities and no yanked crates.
+
+### Testing
+- Added end-to-end profile and restart-persistence tests (`tests/e2e/profile.rs`, `DaemonBuilder::data_dir`) covering snapshot-diff recording, profile switching, refresh-token sync-back, untracked-credential guards, and restart-persistent D-Bus addressing.
+- Expanded headless `sigil-prompter` UI tests for password unlock, recovery key switching, desync recovery, keyboard handling, and error states.
+
+### Documentation
+- Added ADR-0012 (`docs/adr/0012-application-agnostic-credential-profiles-via-snapshot-diff.md`), updated `docs/adr/index.md`, documented `sigil profile` and `sigil-prompter --socket` in `docs/reference/cli.md`, and refreshed the `sigil-prompter` Optics crate summary in `docs/dev/subsystems.md`.
+
 ## [1.4.4] - 2026-12-06
 
 ### Build

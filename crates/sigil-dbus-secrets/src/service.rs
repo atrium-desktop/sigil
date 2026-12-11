@@ -110,6 +110,10 @@ impl SecretServiceDbus {
             .await
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
 
+        // Ensure all persisted collections and their items are registered on
+        // the D-Bus ObjectServer (covers vaults unlocked via PAM/IPC after boot).
+        sync_dbus_objects(conn, &self.service, &self.sessions).await;
+
         info!("Created Secret Service Session: {:?}", session_path);
         Ok((output_val, session_path))
     }
@@ -206,6 +210,7 @@ impl SecretServiceDbus {
     ) -> zbus::fdo::Result<(Vec<OwnedObjectPath>, OwnedObjectPath)> {
         let is_locked = self.service.is_locked().await;
         if !is_locked {
+            sync_dbus_objects(conn, &self.service, &self.sessions).await;
             let prompt_path = OwnedObjectPath::try_from("/").unwrap();
             return Ok((objects, prompt_path));
         }
@@ -213,6 +218,7 @@ impl SecretServiceDbus {
         let prompt_path = crate::prompt::create_dynamic_prompt(
             conn,
             self.service.clone(),
+            self.sessions.clone(),
             objects,
             self.socket_path.clone(),
         )
@@ -295,6 +301,46 @@ impl SecretServiceDbus {
             }
         }
         Ok(paths)
+    }
+}
+
+/// Registers every persisted collection and item on the D-Bus `ObjectServer`.
+///
+/// Must be called from a method handler or startup task (never from inside a
+/// `#[zbus(property)]` getter, where `zbus` holds an `ObjectServer` read lock).
+pub async fn sync_dbus_objects(
+    conn: &zbus::Connection,
+    service: &SigilService,
+    sessions: &Arc<RwLock<HashMap<OwnedObjectPath, Arc<Session>>>>,
+) {
+    let ids = service.get_collection_ids().await;
+    for col_id in ids {
+        if let Ok(col_path) =
+            OwnedObjectPath::try_from(format!("/org/freedesktop/secrets/collection/{col_id}"))
+        {
+            let col_obj = Collection {
+                id: col_id.clone(),
+                service: service.clone(),
+                sessions: sessions.clone(),
+            };
+            let _ = conn.object_server().at(&col_path, col_obj).await;
+        }
+
+        if let Ok(col) = service.get_collection(&col_id).await {
+            for item_id in col.items.keys() {
+                if let Ok(item_path) = OwnedObjectPath::try_from(format!(
+                    "/org/freedesktop/secrets/collection/{col_id}/{item_id}"
+                )) {
+                    let item_obj = Item {
+                        collection_id: col_id.clone(),
+                        item_id: item_id.clone(),
+                        service: service.clone(),
+                        sessions: sessions.clone(),
+                    };
+                    let _ = conn.object_server().at(&item_path, item_obj).await;
+                }
+            }
+        }
     }
 }
 

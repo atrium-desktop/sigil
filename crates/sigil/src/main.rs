@@ -1,5 +1,7 @@
 use clap::Parser;
-use sigil_dbus_secrets::{spawn_session_reaper, Collection, Prompt, SecretServiceDbus};
+use sigil_dbus_secrets::{
+    spawn_session_reaper, sync_dbus_objects, Collection, Prompt, SecretServiceDbus,
+};
 use sigil_ipc_server::{NativeIpcServer, PortalPeerPolicy};
 use sigil_vault::{ensure_secure_dir, FileVaultStore, SigilService};
 use std::error::Error;
@@ -12,6 +14,7 @@ mod doctor;
 mod import;
 mod logind;
 mod observe;
+mod profile;
 mod terminal;
 
 use cli::Cli;
@@ -47,6 +50,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // are actually reported; the subscriber touches no secret material.
     cli.init_logging();
     apply_process_hardening();
+
+    // Pure D-Bus client subcommands do not touch local vault files or require
+    // creating a data directory.
+    if matches!(cli.command, Some(cli::Commands::Profile { .. })) {
+        if let Some(cli::Commands::Profile { action }) = cli.command.take() {
+            if let Err(e) = profile::run_profile_command(action).await {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+    }
+
     if cli.command.is_none() {
         info!(
             pid = std::process::id(),
@@ -486,6 +502,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 );
                 return Ok(());
             }
+            cli::Commands::Profile { .. } => unreachable!("dispatched before vault initialization"),
         }
     }
     if let Some(ref mut p) = vault_pwd_for_backup {
@@ -527,11 +544,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // Setup Secret Service D-Bus interface
     let secret_service =
         SecretServiceDbus::new(service.clone()).with_socket_path(dbus_socket_path.clone());
+    let sessions = secret_service.sessions.clone();
     let prompt = Prompt {
         path: zbus::zvariant::OwnedObjectPath::try_from("/org/freedesktop/secrets/prompt/default")
             .unwrap(),
         target_objects: Vec::new(),
         service: service.clone(),
+        sessions: sessions.clone(),
         dismissed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         socket_path: Some(dbus_socket_path),
     };
@@ -539,10 +558,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let default_login_col = Collection {
         id: "login".into(),
         service: service.clone(),
-        sessions: secret_service.sessions.clone(),
+        sessions: sessions.clone(),
     };
-
-    let sessions = secret_service.sessions.clone();
     let conn = connection::Builder::session()?
         .name("org.freedesktop.secrets")?
         .serve_at("/org/freedesktop/secrets", secret_service)?
@@ -557,6 +574,25 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )?
         .build()
         .await?;
+
+    // Register any additional persisted collections and items so they are
+    // immediately addressable on D-Bus after daemon restarts.
+    sync_dbus_objects(&conn, &service, &sessions).await;
+
+    // Also re-sync D-Bus collection/item objects whenever the vault unlocks
+    // (via PAM, native IPC `sigil unlock`, interactive prompt, or recovery)
+    // so long-lived D-Bus clients see newly loaded collections immediately.
+    {
+        let sync_conn = conn.clone();
+        let sync_service = service.clone();
+        let sync_sessions = sessions.clone();
+        let mut unlock_rx = service.subscribe_unlock();
+        tokio::spawn(async move {
+            while unlock_rx.changed().await.is_ok() {
+                sync_dbus_objects(&sync_conn, &sync_service, &sync_sessions).await;
+            }
+        });
+    }
 
     spawn_session_reaper(conn.clone(), sessions);
     let _conn = conn;

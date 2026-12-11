@@ -124,6 +124,32 @@ sigil export-vault --output ~/vault-backup.enc --archive-password "$BACKUP_PWD"
 sigil import-vault --input ~/vault-backup.enc --archive-password "$BACKUP_PWD"
 ```
 
+#### `sigil profile`
+Application-agnostic credential profile manager built on snapshot-diff encapsulation over DH-encrypted `org.freedesktop.secrets` D-Bus (see [ADR-0012](../adr/0012-application-agnostic-credential-profiles-via-snapshot-diff.md)):
+```bash
+# Record credential additions/modifications and encapsulate them as a named profile
+sigil profile record agy-personal
+
+# Record while also saving the pre-change credential as a profile and restoring it afterwards
+sigil profile record agy-personal --save-previous agy-work --restore
+
+# Record around a wrapped command
+sigil profile record agy-personal -- agy
+
+# Switch active credential (automatically syncs back refreshed live tokens first)
+sigil profile use agy-work
+sigil profile use agy-work --dry-run
+
+# List profiles and live active state (alias: ls)
+sigil profile list
+
+# Inspect non-secret metadata and SHA-256 fingerprints
+sigil profile show agy-work
+
+# Delete a saved profile without modifying live credentials (alias: rm)
+sigil profile delete agy-personal
+```
+
 ---
 
 ## 2. `sigil-prompter` CLI Reference
@@ -140,6 +166,7 @@ sigil-prompter [OPTIONS]
 
 | Option | Short | Description |
 |---|:---:|---|
+| `--socket <PATH>` | | Override the Sigil native IPC socket path (defaults to `SIGIL_SOCKET_PATH` or `$XDG_RUNTIME_DIR/sigil/native.sock`). |
 | `--version` | `-V` | Print version information and exit immediately. |
 | `--help` | `-h` | Print help information and exit immediately. |
 

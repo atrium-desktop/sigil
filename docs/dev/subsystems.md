@@ -113,7 +113,7 @@ The host daemon binary:
 
 ### `crates/sigil-prompter` (Layer 4)
 Interactive dialog agent:
-- Rendered using companion GUI engine **Optics** (`aperture` app shell over `flux`, `iris`, `lens`).
+- Rendered using companion GUI engine **Optics** (`optics-app` over `optics-window`, `optics-ui`, `optics-text`, `optics-gfx`).
 - Invoked when user input is required in GUI sessions (e.g., initial master passphrase entry or recovery unlock).
 - Pure synchronous execution with zero Tokio dependency.
 

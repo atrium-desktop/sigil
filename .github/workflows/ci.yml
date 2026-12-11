@@ -10,7 +10,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   # The pinned Optics version. Keep this in lockstep with Cargo.toml.
-  OPTICS_TAG: v0.0.101
+  OPTICS_TAG: v0.0.106
 
 jobs:
   check-and-test:

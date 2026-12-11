@@ -28,7 +28,7 @@ tokio = { version = "1.43", features = ["full"] }
 zbus = "5.4"
 futures-util = "0.3"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = "1.0.157"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 chacha20poly1305 = "0.10"
@@ -60,8 +60,8 @@ num-traits = "0.2"
 # lockfile. Downstream packagers that explicitly prefer shared system libraries
 # can set `OPTICS_DYNAMIC=1` in the build environment. See
 # docs/dev/local-worktree.md.
-optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.101", features = ["static"] }
-optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.101" }
+optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.106", features = ["static"] }
+optics-build = { git = "https://github.com/ming2k/optics", tag = "v0.0.106" }
 libc = "0.2"
 clap = { version = "4.5", features = ["derive", "env"] }
 

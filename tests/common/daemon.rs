@@ -47,9 +47,16 @@ pub struct DaemonBuilder {
     label: String,
     password: Option<String>,
     prompter_script: String,
+    data_dir: Option<PathBuf>,
 }
 
 impl DaemonBuilder {
+    /// Reuse an existing vault data directory (for restart-persistence tests).
+    pub fn data_dir(mut self, path: PathBuf) -> Self {
+        self.data_dir = Some(path);
+        self
+    }
+
     /// Start unlocked: the vault is provisioned/unlocked from
     /// `SIGIL_PASSWORD` at boot (the headless CI path).
     pub fn unlocked_with(mut self, password: &str) -> Self {
@@ -73,7 +80,7 @@ impl DaemonBuilder {
         let paths = DaemonPaths {
             home: dir.subdir("home"),
             runtime: dir.subdir("run"),
-            data: dir.subdir("vault"),
+            data: self.data_dir.unwrap_or_else(|| dir.subdir("vault")),
             socket: dir.join("run/native.sock"),
             log: dir.join("daemon.log"),
             prompter: write_script(dir.path(), "fake-prompter.sh", &self.prompter_script),
@@ -148,6 +155,7 @@ impl Daemon {
             label: label.to_owned(),
             password: None,
             prompter_script: "exit 0\n".to_owned(),
+            data_dir: None,
         }
     }
 

@@ -1,3 +1,5 @@
+use crate::service::sync_dbus_objects;
+use crate::session::SessionMap;
 use rand::rngs::OsRng;
 use rand::RngCore;
 use sigil_vault::SigilService;
@@ -41,6 +43,7 @@ pub struct Prompt {
     pub path: OwnedObjectPath,
     pub target_objects: Vec<OwnedObjectPath>,
     pub service: SigilService,
+    pub sessions: SessionMap,
     pub dismissed: Arc<AtomicBool>,
     /// Native IPC socket path injected as `SIGIL_SOCKET_PATH` when spawning
     /// `sigil-prompter` so custom `--socket-path` daemons receive the unlock.
@@ -57,6 +60,7 @@ impl Prompt {
         let path = self.path.clone();
         let target_objects = self.target_objects.clone();
         let service = self.service.clone();
+        let sessions = self.sessions.clone();
         let dismissed = self.dismissed.clone();
         let socket_path = self.socket_path.clone();
         let conn = conn.clone();
@@ -65,6 +69,7 @@ impl Prompt {
         let task = async move {
             let was_unlocked = !service.is_locked().await;
             if was_unlocked {
+                sync_dbus_objects(&conn, &service, &sessions).await;
                 let unlocked_values: Vec<Value> = target_objects
                     .iter()
                     .map(|p| Value::ObjectPath(p.as_ref()))
@@ -165,6 +170,10 @@ impl Prompt {
                 let _ = child.kill().await;
             }
 
+            if unlocked {
+                sync_dbus_objects(&conn, &service, &sessions).await;
+            }
+
             let is_dismissed = dismissed.load(Ordering::SeqCst) || !unlocked;
             let result_values: Vec<Value> = if unlocked {
                 target_objects
@@ -248,6 +257,7 @@ impl Prompt {
 pub async fn create_dynamic_prompt(
     conn: &zbus::Connection,
     service: SigilService,
+    sessions: SessionMap,
     target_objects: Vec<OwnedObjectPath>,
     socket_path: Option<PathBuf>,
 ) -> zbus::fdo::Result<OwnedObjectPath> {
@@ -261,6 +271,7 @@ pub async fn create_dynamic_prompt(
         path: prompt_path.clone(),
         target_objects,
         service,
+        sessions,
         dismissed: Arc::new(AtomicBool::new(false)),
         socket_path,
     };

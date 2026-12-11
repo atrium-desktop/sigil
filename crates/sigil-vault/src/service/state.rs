@@ -7,7 +7,7 @@ use crate::store::{FileVaultStore, StoredCollection, StoredItem, StoredVaultData
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::RwLock;
+use tokio::sync::{watch, RwLock};
 use tracing::info;
 use zeroize::Zeroize;
 
@@ -71,11 +71,13 @@ pub struct ServiceInner {
 pub struct SigilService {
     inner: Arc<RwLock<ServiceInner>>,
     tokio_handle: Option<tokio::runtime::Handle>,
+    unlock_tx: Arc<watch::Sender<u64>>,
 }
 
 impl SigilService {
     pub fn new(store: FileVaultStore) -> Self {
         let tokio_handle = tokio::runtime::Handle::try_current().ok();
+        let (unlock_tx, _rx) = watch::channel(0u64);
         let mut collections = HashMap::new();
         let now = current_timestamp();
         // Ensure default "login" collection exists in state
@@ -97,7 +99,15 @@ impl SigilService {
                 collections,
             })),
             tokio_handle,
+            unlock_tx: Arc::new(unlock_tx),
         }
+    }
+
+    /// Subscribes to vault unlock generation updates so listeners (such as the
+    /// D-Bus ObjectServer registrar) can react to unlocks from any path (PAM,
+    /// native IPC, interactive prompt, or recovery).
+    pub fn subscribe_unlock(&self) -> watch::Receiver<u64> {
+        self.unlock_tx.subscribe()
     }
 
     pub fn tokio_handle(&self) -> Option<tokio::runtime::Handle> {
@@ -200,6 +210,8 @@ impl SigilService {
                 });
         }
         inner.locked_key = Some(LockedKeyBox::new(&key));
+        drop(inner);
+        self.unlock_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
         info!("Credential service successfully unlocked (key memory-locked).");
         Ok(())
     }

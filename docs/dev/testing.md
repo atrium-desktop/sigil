@@ -23,9 +23,10 @@ The framework ([ADR-0010](../adr/0010-workspace-root-test-framework-and-hermetic
 tests/                        package `sigil-tests` (the only crate outside crates/*)
   common/                     TestServer, Daemon, private_bus(), begin()
   integration/                client_lifecycle, interactive_unlock, portal_derivation,
-                              recovery_key, secret_service/{collection, create_item,
-                              get_secret_wire, prompt, session}_lifecycle
-  e2e/                        cli, idle_wait, secret_service, live (ignored)
+                              recovery_key, secret_service/{collection_item_lifecycle,
+                              create_item_replace, get_secret_wire, prompt_lifecycle,
+                              session_lifecycle}
+  e2e/                        cli, idle_wait, profile, secret_service, live (ignored)
 crates/sigil-test-support/    generic helpers, no Sigil dependency (usable by unit tests)
 .config/nextest.toml          hard timeouts, setup script that builds `sigil`
 ```

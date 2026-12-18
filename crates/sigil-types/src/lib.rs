@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::fmt;
 use std::ops::Deref;
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -218,51 +217,6 @@ impl From<String> for Purpose {
     fn from(s: String) -> Self {
         Self(s)
     }
-}
-
-/// Unique ID identifying a stored credential.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct CredentialId(String);
-
-impl CredentialId {
-    pub fn new(s: impl Into<String>) -> Self {
-        Self(s.into())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for CredentialId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-/// An encrypted blob with metadata.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EncryptedBlob {
-    pub nonce: Vec<u8>,
-    pub ciphertext: Vec<u8>,
-}
-
-/// Credential kind category.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CredentialKind {
-    ApplicationSecret,
-    Password,
-    Token,
-    GenericSecret,
-}
-
-/// Credential metadata (label, attributes, timestamps).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CredentialMetadata {
-    pub label: String,
-    pub attributes: HashMap<String, String>,
-    pub created_at: u64,
-    pub modified_at: u64,
 }
 
 /// Encodes binary bytes to a lowercase hex string.

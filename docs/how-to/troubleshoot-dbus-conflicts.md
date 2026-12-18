@@ -8,7 +8,7 @@ This guide walks through diagnosing and resolving the most common conflicts.
 
 ## Symptom: `sigil.service` fails to load
 
-```
+```text
 systemctl --user status sigil.service
 # Loaded: error (Reason: Unit sigil.service failed to load properly, ...: File exists)
 # sigil.service: Two services allocated for the same bus name org.freedesktop.secrets, refusing operation.
@@ -73,8 +73,7 @@ grep -rl 'Name=org.freedesktop.secrets' \
   ~/.local/share/dbus-1/services/ 2>/dev/null
 ```
 
-`sigil` relies on systemd's `BusName=` activation. Any file you find from a prior dev workflow or a competing package is a
-conflict.
+`sigil` ships `/usr/share/dbus-1/services/org.freedesktop.secrets.service` pointing `SystemdService=sigil.service` so D-Bus activation delegates cleanly to systemd. Any *other* file (such as a stale `~/.local/share/dbus-1/services/org.freedesktop.secrets.service` or a competing keyring package) is a conflict.
 
 ### 3. Remove the activation file and kill the stale process
 
@@ -124,11 +123,10 @@ now owns the name.
 
 | Source | Path | How it activates the daemon |
 |---|---|---|
-| sigil systemd unit (intended) | `/usr/lib/systemd/user/sigil.service` | systemd `Type=dbus` + `BusName=` |
-| Stale dev D-Bus activation file | `~/.local/share/dbus-1/services/org.freedesktop.secrets.service` | dbus-daemon fork-execs the `Exec=` binary on first method call |
-| Old hand-edited systemd unit | `~/.config/systemd/user/<anything>.service` with `BusName=org.freedesktop.secrets` | Same as the intended unit — only one is allowed |
+| sigil D-Bus + systemd unit (intended) | `/usr/share/dbus-1/services/org.freedesktop.secrets.service` → `/usr/lib/systemd/user/sigil.service` | `SystemdService=sigil.service` + `Type=dbus` / `BusName=` |
+| Stale dev D-Bus activation file | `~/.local/share/dbus-1/services/org.freedesktop.secrets.service` | dbus-daemon fork-execs a stale `Exec=` binary on first method call |
+| Old hand-edited systemd unit | `~/.config/systemd/user/<anything>.service` with `BusName=org.freedesktop.secrets` | Competing `BusName=` claim — only one is allowed |
 | GNOME Keyring | `/usr/lib/systemd/user/gnome-keyring-daemon.service` + XDG autostart + PAM | Multiple paths; see above |
 | KWallet | `/usr/share/dbus-1/services/org.kde.kwalletd5.service` | dbus-daemon activation |
 
-See [../explanation/architecture.md](../explanation/architecture.md#design-philosophy-zero-friction-zero-compromise) for
-why `sigil` uses systemd `BusName=` activation rather than a standalone `.service` file.
+See [Architecture](../explanation/architecture.md) for how `sigil.service`, `sigil.socket`, and D-Bus activation fit together.

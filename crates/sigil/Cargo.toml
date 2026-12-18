@@ -13,8 +13,8 @@ sigil-vault = { path = "../sigil-vault" }
 sigil-ipc = { path = "../sigil-ipc" }
 sigil-ipc-server = { path = "../sigil-ipc-server" }
 sigil-dbus-secrets = { path = "../sigil-dbus-secrets" }
-sigil-client = { path = "../sigil-client", features = ["async", "sync"] }
-tokio = { workspace = true }
+sigil-client = { path = "../sigil-client", features = ["async"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "net", "time", "sync"] }
 zbus = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

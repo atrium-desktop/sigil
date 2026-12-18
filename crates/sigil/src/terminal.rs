@@ -1,35 +1,6 @@
+use sigil_types::SecretString;
 use std::io::{self, BufRead, Write};
 use zeroize::Zeroize;
-
-/// RAII wrapper around a sensitive password string that zeroizes its memory upon drop.
-pub struct PasswordGuard(String);
-
-impl PasswordGuard {
-    pub fn new(s: String) -> Self {
-        Self(s)
-    }
-
-    #[allow(dead_code)]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    #[allow(dead_code)]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn into_inner(mut self) -> String {
-        std::mem::take(&mut self.0)
-    }
-}
-
-impl Drop for PasswordGuard {
-    fn drop(&mut self) {
-        self.0.zeroize();
-        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-    }
-}
 
 struct EchoGuard {
     termios: libc::termios,
@@ -48,7 +19,7 @@ impl Drop for EchoGuard {
 }
 
 /// Prompts the user on the terminal for a password with echo disabled and zeroization on drop.
-pub fn read_password_prompt(prompt: &str) -> io::Result<PasswordGuard> {
+pub fn read_password_prompt(prompt: &str) -> io::Result<SecretString> {
     let fd = libc::STDIN_FILENO;
     let is_tty = unsafe { libc::isatty(fd) } == 1;
 
@@ -99,5 +70,5 @@ pub fn read_password_prompt(prompt: &str) -> io::Result<PasswordGuard> {
     let trimmed = line.trim_end_matches(&['\r', '\n'][..]).to_string();
     line.zeroize();
 
-    Ok(PasswordGuard::new(trimmed))
+    Ok(SecretString::new(trimmed))
 }

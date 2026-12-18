@@ -47,15 +47,6 @@ impl Session {
         }
     }
 
-    pub fn new_dh(id: OwnedObjectPath, aes_key: [u8; 16]) -> Self {
-        Self {
-            id,
-            algorithm: SessionAlgorithm::Dh(aes_key),
-            owner: None,
-            sessions: None,
-        }
-    }
-
     /// Enforce that `sender` owns this session (ADR-0009 `[INV-DBUS-01]`).
     pub fn verify_owner(&self, sender: Option<&str>) -> std::result::Result<(), String> {
         let Some(ref owner) = self.owner else {

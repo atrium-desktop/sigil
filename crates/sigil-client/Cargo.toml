@@ -12,14 +12,6 @@ async = ["dep:tokio", "sigil-ipc/async"]
 sync = ["sigil-ipc/sync"]
 
 [dependencies]
-sigil-types = { path = "../sigil-types" }
 sigil-ipc = { path = "../sigil-ipc", default-features = false }
 tokio = { workspace = true, features = ["net", "io-util", "sync", "time"], optional = true }
 thiserror = { workspace = true }
-zeroize = { workspace = true, features = ["derive"] }
-
-[dev-dependencies]
-# Cross-crate client tests live in the workspace-root `tests/` framework.
-sigil-vault = { path = "../sigil-vault" }
-sigil-ipc-server = { path = "../sigil-ipc-server" }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

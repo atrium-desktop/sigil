@@ -271,10 +271,13 @@ impl FileVaultStore {
     /// writes default metadata and initial empty vault data atomically under exclusive lock.
     pub fn initialize_with_password(&self, password: &str) -> Result<MasterKey> {
         let _lock = self.acquire_exclusive_lock()?;
+        if self.exists() {
+            return Err(SigilError::AlreadyExists(
+                "Vault is already initialized".into(),
+            ));
+        }
         let volume_key = MasterKey::generate();
         self.seal_slot_internal(0, &volume_key, password)?;
-        let meta = VaultMeta::default();
-        self.write_meta_internal(&meta)?;
         let data = StoredVaultData::default();
         self.save_internal(&volume_key, &data)?;
         Ok(volume_key)
@@ -286,9 +289,7 @@ impl FileVaultStore {
             Ok(volume_key) => Ok(volume_key),
             Err(e) => {
                 if self.is_desynced() {
-                    Err(SigilError::AuthenticationRequired(
-                        "Vault credentials are desynchronized. Recovery is required.".into(),
-                    ))
+                    Err(SigilError::Desynced)
                 } else {
                     Err(e)
                 }

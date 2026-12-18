@@ -1,7 +1,6 @@
-use serde::{Deserialize, Serialize};
 pub use sigil_types::{LockState, SecretBytes, SecretString};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IpcRequest {
     /// Retrieve/derive an application secret for a given namespace, subject, and purpose
     GetApplicationSecret {
@@ -34,7 +33,7 @@ pub enum IpcRequest {
     Ping,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IpcResponse {
     /// Success with raw 32-byte secret payload protected by ZeroizeOnDrop
     Secret(SecretBytes),

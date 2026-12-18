@@ -80,8 +80,9 @@ is a contract change: update `tests/` in the same commit.
 | `joined in-flight interactive unlock` | debug | `waiters` | `ipc.conn` |
 | `sigil-prompter spawned` | debug | `prompter_pid` | `unlock.flight` |
 | `sigil-prompter exited` | debug | `status`, `unlocked` | `unlock.flight` |
-| `interactive unlock wait ended` | debug | `reason` (`vault_unlocked`, `prompter_exited`, `timeout`, `all_waiters_disconnected`, `prompter_wait_failed`), `unlocked`, `waited_ms` | `unlock.flight` |
-| `interactive unlock flight finished` | info | `outcome` (`Unlocked`, `Cancelled`, `Unavailable`), `elapsed_ms` | `unlock.flight` |
+| `sigil-prompter exited abnormally without unlocking` | error | `status` | `unlock.flight` |
+| `interactive unlock wait ended` | debug | `reason` (`vault_unlocked`, `prompter_exited`, `prompter_failed`, `timeout`, `all_waiters_disconnected`, `prompter_wait_failed`), `unlocked`, `prompter_failed`, `waited_ms` | `unlock.flight` |
+| `interactive unlock flight finished` | info | `outcome` (`Unlocked`, `Cancelled`, `PrompterFailed`, `Unavailable`), `elapsed_ms` | `unlock.flight` |
 | `readiness spin detected in peer-disconnect watcher; backing off …` | warn | `wakeups`, `window_ms` | `ipc.conn` |
 
 The last record should never appear. If it does, a readiness cache is not

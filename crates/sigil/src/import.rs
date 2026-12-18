@@ -3,6 +3,7 @@ use sigil_vault::SigilService;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Debug, Deserialize)]
 pub struct ImportItemDto {
@@ -13,6 +14,12 @@ pub struct ImportItemDto {
     pub attributes: HashMap<String, String>,
 }
 
+impl Drop for ImportItemDto {
+    fn drop(&mut self) {
+        self.secret.zeroize();
+    }
+}
+
 /// Imports credentials from a JSON or CSV file into the designated vault collection.
 pub async fn import_credentials_file(
     service: &SigilService,
@@ -20,11 +27,16 @@ pub async fn import_credentials_file(
     collection_id: &str,
     format: Option<&str>,
 ) -> Result<usize, Box<dyn std::error::Error>> {
-    let content = fs::read_to_string(file_path)?;
+    let content = Zeroizing::new(fs::read_to_string(file_path)?);
     let is_json = match format {
         Some("json") => true,
         Some("csv") => false,
-        _ => file_path
+        Some(other) => {
+            return Err(
+                format!("Unsupported import format '{other}'; expected 'json' or 'csv'").into(),
+            );
+        }
+        None => file_path
             .extension()
             .and_then(|ext| ext.to_str())
             .map(|ext| ext.eq_ignore_ascii_case("json"))
@@ -49,8 +61,8 @@ pub async fn import_credentials_file(
     }
 
     let count = items.len();
-    for (idx, item) in items.into_iter().enumerate() {
-        let item_id = item.id.unwrap_or_else(|| {
+    for (idx, mut item) in items.into_iter().enumerate() {
+        let item_id = item.id.take().unwrap_or_else(|| {
             let clean_label: String = item
                 .label
                 .chars()
@@ -68,7 +80,7 @@ pub async fn import_credentials_file(
                 collection_id,
                 &item_id,
                 &item.label,
-                item.attributes,
+                std::mem::take(&mut item.attributes),
                 item.secret.as_bytes(),
                 "text/plain",
                 true,
@@ -175,5 +187,23 @@ mod tests {
         assert_eq!(items[0].label, "Google Account");
         assert_eq!(items[0].secret, "my-secret");
         assert_eq!(items[0].attributes.get("user").unwrap(), "alice@gmail.com");
+    }
+
+    #[tokio::test]
+    async fn test_import_rejects_unknown_format() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("sigil_import_fmt_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+        let file = temp_dir.join("creds.yaml");
+        fs::write(&file, "label: test\n").unwrap();
+
+        let service = SigilService::new(sigil_vault::FileVaultStore::new(temp_dir.clone()));
+        let err = import_credentials_file(&service, &file, "login", Some("yaml"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Unsupported import format"));
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

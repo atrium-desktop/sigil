@@ -10,6 +10,6 @@ pub use collection::Collection;
 pub use crypto::{decrypt_secret_service_aes128, encrypt_secret_service_aes128, DhSession};
 pub use error::SecretServiceError;
 pub use item::{Item, SecretStruct};
-pub use prompt::{resolve_prompter_bin, Prompt};
+pub use prompt::{spawn_prompt_reaper, Prompt, PromptMap};
 pub use service::{sync_dbus_objects, SecretServiceDbus};
 pub use session::{spawn_session_reaper, Session, SessionAlgorithm, SessionMap};

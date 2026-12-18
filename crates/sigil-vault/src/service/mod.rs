@@ -6,7 +6,7 @@ pub use state::{CollectionRecord, ItemMetadata, ItemRecord, SigilService};
 mod tests {
     use super::*;
     use crate::crypto::MasterKey;
-    use crate::domain::{LockState, Namespace, Purpose, Subject};
+    use crate::domain::{LockState, Namespace, Purpose, SigilError, Subject};
     use crate::store::FileVaultStore;
     use std::collections::HashMap;
 
@@ -228,6 +228,77 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(secret.as_slice(), b"confidential-data");
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_toctou_init_guard_desync_error_and_metadata_updates() {
+        let temp_dir = std::env::temp_dir().join(format!("sigil_svc_guard_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+
+        let store = FileVaultStore::new(temp_dir.clone());
+        store.initialize_with_password("first-pass").unwrap();
+
+        // Second direct initialization must fail closed rather than overwriting Slot 0.
+        assert!(matches!(
+            store.initialize_with_password("second-pass"),
+            Err(SigilError::AlreadyExists(_))
+        ));
+
+        let service = SigilService::new(store.clone());
+
+        // Locked import must fail closed immediately with SigilError::Locked.
+        assert!(matches!(
+            service.import_vault_archive(b"not-even-json", "pwd").await,
+            Err(SigilError::Locked)
+        ));
+
+        // Desynced vault must return typed SigilError::Desynced on failed unlock.
+        store.mark_desynced(true).unwrap();
+        assert!(matches!(
+            service.unlock_with_password("wrong-pass").await,
+            Err(SigilError::Desynced)
+        ));
+        store.mark_desynced(false).unwrap();
+
+        // Unlock, create item, update label & attributes atomically, and verify
+        // secret survives lock + reload from disk intact.
+        service.unlock_with_password("first-pass").await.unwrap();
+        service
+            .set_item(
+                "login",
+                "meta-item",
+                "Initial Label",
+                HashMap::from([("k".into(), "v1".into())]),
+                b"untouched-secret",
+                "text/plain",
+                false,
+            )
+            .await
+            .unwrap();
+
+        service
+            .update_item_label("login", "meta-item", "Renamed Label")
+            .await
+            .unwrap();
+        service
+            .update_item_attributes(
+                "login",
+                "meta-item",
+                HashMap::from([("k".into(), "v2".into())]),
+            )
+            .await
+            .unwrap();
+
+        service.lock().await.unwrap();
+        service.unlock_with_password("first-pass").await.unwrap();
+
+        let item = service.get_item("login", "meta-item").await.unwrap();
+        assert_eq!(item.label, "Renamed Label");
+        assert_eq!(item.attributes.get("k").map(String::as_str), Some("v2"));
+        let secret = service.get_item_secret("login", "meta-item").await.unwrap();
+        assert_eq!(secret.as_slice(), b"untouched-secret");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

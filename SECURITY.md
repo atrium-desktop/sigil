@@ -10,11 +10,11 @@
 |---|---|---|
 | **Stolen Drive / Offline Filesystem Extraction** | Vault bulk data (`vault.data`) encrypted with 256-bit `VolumeKey` via XChaCha20-Poly1305. The `VolumeKey` is sealed in `slot-0.enc` with Argon2id (64 MiB RAM, 3 iterations, 4 lanes). | Computationally intractable brute force; zero plaintext keys stored on disk. |
 | **Tampering / Bit-Flipping Attacks** | Poly1305 AEAD authentication tags on both slots and bulk ciphertext. | Any byte modification triggers hard cryptographic authentication failure. |
-| **Away-from-Desk / Cold-Boot Memory Inspection** | Logind dual-trigger listener: `Session.Lock` and `Active=false` immediately zeroize the `VolumeKey` and wipe in-memory secret caches. | Keys eradicated from physical RAM during screen lock, seat change, or sleep. |
+| **Away-from-Desk / Cold-Boot Memory Inspection** | Logind listener: `Session.Lock`, `Session.LockedHint`, and `Manager.PrepareForSleep` immediately zeroize the `VolumeKey` and wipe in-memory secret caches. | Keys eradicated from physical RAM during screen lock or system suspend. |
 | **Process Snooping & Core Dump Theft** | Process hardening on startup: `PR_SET_DUMPABLE = 0`, `RLIMIT_CORE = 0`, and opportunistic `mlockall(MCL_CURRENT \| MCL_FUTURE)`. | Non-root processes cannot read `/proc/$PID/mem` or trigger core dumps. |
 | **Multi-User / Local Cross-Tenant Snooping** | Runtime socket restricted to `/run/user/<uid>/sigil/native.sock` (`0600` on `0700` parent). Kernel `SO_PEERCRED` strictly enforced. | Cross-user IPC attempts rejected immediately by kernel credentials. |
 | **System Daemon Credential Interception** | `pam_sigil.so` enforces a strict system account boundary (`UID < 1000` and `UID == 65534` bypassed). | System background processes generate zero credential transit. |
-| **Secret Exfiltration Over Session D-Bus Wire** | Mandatory Diffie-Hellman session key exchange (`dh-ietf1024-sha256-aes128-cbc-pkcs7`). Plaintext secrets never cross the wire unencrypted. | Snooping the session bus yields only ciphertext. |
+| **Secret Exfiltration Over Session D-Bus Wire** | Supports Diffie-Hellman session key exchange (`dh-ietf1024-sha256-aes128-cbc-pkcs7`) in addition to the spec-required `plain` session mode. | Clients using DH sessions transmit secrets encrypted on the session bus. |
 | **Cross-Sandbox Flatpak/Snap Leakage** | Portal requests routed through `xdg-desktop-portal-atrium`. Application keys derived via HKDF-SHA256 keyed to `(namespace, app_id, purpose)`. | Applications receive mathematically orthogonal secrets. |
 | **Password Change Desynchronization** | `pam_sm_chauthtok` captures password change events and re-encrypts Slot 0. Administrator resets trigger `LockState::Desynced` self-healing. | Zero password lockouts, zero lost credentials. |
 
@@ -26,11 +26,14 @@
 
 ```text
 ~/.local/share/sigil/
+├── .vault.lock             # POSIX flock(2) advisory lock file
 ├── vault.meta              # Manifest and status flags (mode 0600)
 ├── vault.data              # Bulk payload encrypted by 256-bit VolumeKey (mode 0600)
 └── vault.slots/            # Independent authentication key slots (mode 0700)
-    ├── slot-0.kdf          # Slot 0: Argon2id KDF parameters and salt
-    └── slot-0.enc          # Slot 0: Wrapped 256-bit VolumeKey
+    ├── slot-0.kdf          # Slot 0: Login password Argon2id KDF parameters and salt
+    ├── slot-0.enc          # Slot 0: Wrapped 256-bit VolumeKey
+    ├── slot-1.kdf          # Slot 1: Emergency recovery key KDF parameters and salt (optional)
+    └── slot-1.enc          # Slot 1: Wrapped 256-bit VolumeKey (optional)
 ```
 
 | Component | Cryptographic Primitive | Parameters | Source |
@@ -45,7 +48,7 @@
 
 ## 3. Memory Safety & Lifetime Guarantees
 
-All sensitive memory containers (`MasterKey`, `SecretBytes`, `ItemRecord`, temporary password buffers) implement `zeroize::Zeroize` and `zeroize::ZeroizeOnDrop`.
+All sensitive memory containers (`MasterKey`, `LockedKeyBox`, `SecretBytes`, `SecretString`, and `Zeroizing` password buffers) implement `zeroize::Zeroize` and `zeroize::ZeroizeOnDrop`; on lock, cached `ItemRecord` ciphertexts are also explicitly zeroized and cleared.
 
 1. **Deterministic Eviction**: Memory buffers holding plaintext authentication tokens in `pam_sigil` and `sigil` are wiped immediately after the cryptographic operation completes.
 2. **Anti-Paging (`mlockall`)**: The daemon attempts to lock all mapped memory pages into physical RAM using `libc::mlockall(MCL_CURRENT | MCL_FUTURE)` to prevent sensitive secrets from being swapped to disk.

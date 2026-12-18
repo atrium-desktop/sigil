@@ -1,6 +1,6 @@
 [Unit]
 Description=Sigil Credential Service Native Activation Socket
-Documentation=https://github.com/atrium-os/sigil
+Documentation=https://github.com/atrium-desktop/sigil
 Before=sockets.target
 
 [Socket]

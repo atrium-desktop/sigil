@@ -80,31 +80,15 @@ impl SigilClient {
 
     /// Pings the sigil daemon.
     pub async fn ping(&self) -> Result<()> {
-        match self.roundtrip(&IpcRequest::Ping, self.io_timeout).await? {
-            IpcResponse::Success => Ok(()),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        crate::expect_success(self.roundtrip(&IpcRequest::Ping, self.io_timeout).await?)
     }
 
     /// Queries the current lock status of the credential service.
     pub async fn get_lock_status(&self) -> Result<LockState> {
-        match self
-            .roundtrip(&IpcRequest::GetLockStatus, self.io_timeout)
-            .await?
-        {
-            IpcResponse::LockStatus(status) => Ok(status),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        crate::expect_lock_status(
+            self.roundtrip(&IpcRequest::GetLockStatus, self.io_timeout)
+                .await?,
+        )
     }
 
     /// Checks if the credential service is locked.
@@ -125,32 +109,12 @@ impl SigilClient {
             subject: subject.to_string(),
             purpose: purpose.to_string(),
         };
-
-        match self.roundtrip(&req, self.secret_timeout).await? {
-            IpcResponse::Secret(secret) => Ok(secret),
-            IpcResponse::Locked => Err(ClientError::Locked),
-            IpcResponse::Desynced => Err(ClientError::Desynced),
-            IpcResponse::Cancelled => Err(ClientError::Cancelled),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        crate::expect_secret(self.roundtrip(&req, self.secret_timeout).await?)
     }
 
     /// Locks the credential service.
     pub async fn lock(&self) -> Result<()> {
-        match self.roundtrip(&IpcRequest::Lock, self.io_timeout).await? {
-            IpcResponse::Success => Ok(()),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        crate::expect_success(self.roundtrip(&IpcRequest::Lock, self.io_timeout).await?)
     }
 
     /// Unlocks the credential service with a password over secure native IPC.
@@ -158,16 +122,7 @@ impl SigilClient {
         let req = IpcRequest::UnlockWithPassword {
             password: SecretString::new(password),
         };
-        match self.roundtrip(&req, self.io_timeout).await? {
-            IpcResponse::Success => Ok(()),
-            IpcResponse::Desynced => Err(ClientError::Desynced),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        crate::expect_success(self.roundtrip(&req, self.io_timeout).await?)
     }
 
     /// Rotates the primary password slot (Slot 0) during password change.
@@ -176,15 +131,7 @@ impl SigilClient {
             old_password: SecretString::new(old_password),
             new_password: SecretString::new(new_password),
         };
-        match self.roundtrip(&req, self.io_timeout).await? {
-            IpcResponse::Success => Ok(()),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        crate::expect_success(self.roundtrip(&req, self.io_timeout).await?)
     }
 
     /// Recovers and re-synchronizes the vault using a recovery secret and the current session password.
@@ -197,15 +144,7 @@ impl SigilClient {
             recovery_secret: SecretString::new(recovery_secret),
             new_system_password: SecretString::new(new_system_password),
         };
-        match self.roundtrip(&req, self.io_timeout).await? {
-            IpcResponse::Success => Ok(()),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        crate::expect_success(self.roundtrip(&req, self.io_timeout).await?)
     }
 
     /// Enrolls an emergency recovery key into Slot 1 while the vault is unlocked.
@@ -213,16 +152,7 @@ impl SigilClient {
         let req = IpcRequest::EnrollRecoveryKey {
             recovery_key: SecretString::new(recovery_key),
         };
-        match self.roundtrip(&req, self.io_timeout).await? {
-            IpcResponse::Success => Ok(()),
-            IpcResponse::Locked => Err(ClientError::Locked),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        crate::expect_success(self.roundtrip(&req, self.io_timeout).await?)
     }
 
     /// Unlocks the vault using the emergency recovery key from Slot 1.
@@ -230,14 +160,6 @@ impl SigilClient {
         let req = IpcRequest::UnlockWithRecoveryKey {
             recovery_key: SecretString::new(recovery_key),
         };
-        match self.roundtrip(&req, self.io_timeout).await? {
-            IpcResponse::Success => Ok(()),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        crate::expect_success(self.roundtrip(&req, self.io_timeout).await?)
     }
 }

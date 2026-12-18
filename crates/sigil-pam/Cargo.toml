@@ -10,7 +10,6 @@ name = "pam_sigil"
 
 [dependencies]
 pamsm = { version = "0.4.3", features = ["libpam"] }
-libc = "0.2"
-sigil-types = { path = "../sigil-types" }
+libc = { workspace = true }
 sigil-ipc = { path = "../sigil-ipc", default-features = false, features = ["sync"] }
 zeroize = { workspace = true, features = ["derive"] }

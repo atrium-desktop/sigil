@@ -5,44 +5,12 @@
 
 use optics_app::window;
 use sigil_client::{ClientError, SigilSyncClient};
-use sigil_types::LockState;
+use sigil_types::{LockState, SecretString};
 use std::path::PathBuf;
-use std::sync::atomic::{compiler_fence, Ordering};
 use std::sync::{mpsc, Arc};
 
 /// A heap-allocated secret string that overwrites its bytes on drop.
-pub struct SecretPayload(String);
-
-impl std::fmt::Debug for SecretPayload {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SecretPayload(<REDACTED>)")
-    }
-}
-
-impl SecretPayload {
-    pub fn new(s: &str) -> Self {
-        Self(s.to_owned())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Drop for SecretPayload {
-    fn drop(&mut self) {
-        // SAFETY: overwriting UTF-8 bytes with zeros leaves valid UTF-8 (NULs)
-        // before `String::clear` resets the length to 0.
-        unsafe {
-            let bytes = self.0.as_bytes_mut();
-            for b in bytes.iter_mut() {
-                std::ptr::write_volatile(b, 0);
-            }
-        }
-        compiler_fence(Ordering::SeqCst);
-        self.0.clear();
-    }
-}
+pub type SecretPayload = SecretString;
 
 /// Structured error categories surfaced to the prompter UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,9 +68,7 @@ impl RealVaultBackend {
 
 fn map_client_error(err: ClientError) -> BackendError {
     match err {
-        ClientError::ConnectionFailed(_, _) | ClientError::NoRuntimeDir => {
-            BackendError::DaemonUnavailable
-        }
+        ClientError::ConnectionFailed(_, _) => BackendError::DaemonUnavailable,
         ClientError::Desynced => BackendError::Desynced,
         ClientError::AccessDenied(msg) => BackendError::AccessDenied(msg),
         ClientError::DaemonError(msg) => {

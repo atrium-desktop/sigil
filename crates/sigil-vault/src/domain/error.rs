@@ -5,6 +5,9 @@ pub enum SigilError {
     #[error("Vault is locked")]
     Locked,
 
+    #[error("Vault credentials are desynchronized; recovery is required")]
+    Desynced,
+
     #[error("Item or collection not found: {0}")]
     NotFound(String),
 

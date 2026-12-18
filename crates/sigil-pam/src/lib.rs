@@ -248,7 +248,9 @@ fn rekey_via_socket(pamh: &Pam) -> PamError {
         _ => String::new(),
     };
 
-    if new_authtok.is_empty() {
+    if new_authtok.is_empty() || old_authtok.is_empty() {
+        // Skip when new password is missing or old password was not provided
+        // (e.g. root changed password via `sudo passwd`).
         old_authtok.zeroize();
         new_authtok.zeroize();
         return PamError::SUCCESS;
@@ -267,24 +269,18 @@ fn rekey_via_socket(pamh: &Pam) -> PamError {
         }
     };
 
-    if !old_authtok.is_empty() {
-        let req = IpcRequest::RotateSlotPassword {
-            old_password: SecretString::new(old_authtok),
-            new_password: SecretString::new(new_authtok),
-        };
+    let req = IpcRequest::RotateSlotPassword {
+        old_password: SecretString::new(old_authtok),
+        new_password: SecretString::new(new_authtok),
+    };
 
-        if write_request_sync(&mut stream, &req).is_ok() {
-            if let Ok(resp) = read_response_sync(&mut stream) {
-                log_pam(&format!(
-                    "chauthtok: slot rotation result: {:?} for uid {}",
-                    resp, uid
-                ));
-            }
+    if write_request_sync(&mut stream, &req).is_ok() {
+        if let Ok(resp) = read_response_sync(&mut stream) {
+            log_pam(&format!(
+                "chauthtok: slot rotation result: {:?} for uid {}",
+                resp, uid
+            ));
         }
-    } else {
-        // Old password not provided (e.g. root changed password via `sudo passwd`)
-        old_authtok.zeroize();
-        new_authtok.zeroize();
     }
 
     PamError::SUCCESS

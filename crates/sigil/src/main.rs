@@ -1,13 +1,18 @@
 use clap::Parser;
 use sigil_dbus_secrets::{
-    spawn_session_reaper, sync_dbus_objects, Collection, Prompt, SecretServiceDbus,
+    spawn_prompt_reaper, spawn_session_reaper, sync_dbus_objects, Collection, SecretServiceDbus,
 };
-use sigil_ipc_server::{NativeIpcServer, PortalPeerPolicy};
-use sigil_vault::{ensure_secure_dir, FileVaultStore, SigilService};
+use sigil_ipc_server::{
+    InteractiveUnlockConfig, NativeIpcServer, PortalPeerPolicy, PrompterCoordinator,
+};
+use sigil_types::SecretString;
+use sigil_vault::{ensure_secure_dir, FileVaultStore, SigilService, UnlockCoordinator};
 use std::error::Error;
+use std::process::ExitCode;
+use std::sync::Arc;
 use tracing::{error, info, warn};
 use zbus::connection;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 mod cli;
 mod doctor;
@@ -42,25 +47,118 @@ fn apply_process_hardening() {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+async fn main() -> ExitCode {
     // Parse CLI arguments before any daemon initialization or hardening
-    let mut cli = Cli::parse();
+    let cli = Cli::parse();
 
     // Logging first so hardening failures (PR_SET_DUMPABLE, RLIMIT_CORE)
     // are actually reported; the subscriber touches no secret material.
     cli.init_logging();
     apply_process_hardening();
 
-    // Pure D-Bus client subcommands do not touch local vault files or require
-    // creating a data directory.
-    if matches!(cli.command, Some(cli::Commands::Profile { .. })) {
-        if let Some(cli::Commands::Profile { action }) = cli.command.take() {
-            if let Err(e) = profile::run_profile_command(action).await {
-                eprintln!("Error: {e}");
-                std::process::exit(1);
-            }
-            return Ok(());
+    match run(cli).await {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            ExitCode::FAILURE
         }
+    }
+}
+
+async fn run(mut cli: Cli) -> Result<ExitCode, Box<dyn Error>> {
+    // Pure IPC / D-Bus / read-only subcommands do not touch local vault files,
+    // must not create `data_dir` (e.g. `sigil doctor` checks whether it exists),
+    // and must not trigger Argon2id / auto-provisioning from `SIGIL_PASSWORD`.
+    match cli.command {
+        Some(cli::Commands::Profile { .. }) => {
+            if let Some(cli::Commands::Profile { action }) = cli.command.take() {
+                if let Err(e) = profile::run_profile_command(action).await {
+                    eprintln!("Error: {e}");
+                    return Ok(ExitCode::FAILURE);
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+        }
+        Some(cli::Commands::Status) => {
+            let data_dir = cli.resolve_data_dir();
+            let socket_path = cli.resolve_socket_path();
+            let client = sigil_client::SigilClient::new(&socket_path);
+            match client.ping().await {
+                Ok(_) => {
+                    let lock_state = client
+                        .get_lock_status()
+                        .await
+                        .unwrap_or(sigil_types::LockState::Locked);
+                    println!("Sigil Credential Daemon: RUNNING");
+                    println!("Lock State:              {:?}", lock_state);
+                    println!("Socket:                  {}", socket_path.display());
+                    println!("Storage:                 {}", data_dir.display());
+                }
+                Err(_) => {
+                    println!("Sigil Credential Daemon: STOPPED (Socket unresponsive)");
+                    println!("Socket:                  {}", socket_path.display());
+                    println!("Storage:                 {}", data_dir.display());
+                    println!("\nTo start daemon via systemd: systemctl --user start sigil.socket");
+                }
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some(cli::Commands::Lock) => {
+            let socket_path = cli.resolve_socket_path();
+            let client = sigil_client::SigilClient::new(&socket_path);
+            match client.lock().await {
+                Ok(_) => {
+                    println!("Vault successfully locked. In-memory keys zeroized.");
+                    return Ok(ExitCode::SUCCESS);
+                }
+                Err(e) => {
+                    eprintln!("Failed to lock running daemon: {e}");
+                    return Ok(ExitCode::FAILURE);
+                }
+            }
+        }
+        Some(cli::Commands::Doctor) => {
+            let data_dir = cli.resolve_data_dir();
+            let socket_path = cli.resolve_socket_path();
+            let checks = doctor::run_diagnostics(&data_dir, &socket_path).await;
+            println!("\n=== Sigil Desktop Infrastructure Diagnostic Doctor ===\n");
+            let mut passed = 0;
+            let mut warned = 0;
+            let mut failed = 0;
+
+            for c in checks {
+                match c.status {
+                    doctor::CheckStatus::Pass => {
+                        passed += 1;
+                        println!("[\x1b[32mPASS\x1b[0m] {}: {}", c.name, c.message);
+                    }
+                    doctor::CheckStatus::Warn => {
+                        warned += 1;
+                        println!("[\x1b[33mWARN\x1b[0m] {}: {}", c.name, c.message);
+                        if let Some(r) = c.remediation {
+                            println!("       \x1b[36mRemediation:\x1b[0m {}", r);
+                        }
+                    }
+                    doctor::CheckStatus::Fail => {
+                        failed += 1;
+                        println!("[\x1b[31mFAIL\x1b[0m] {}: {}", c.name, c.message);
+                        if let Some(r) = c.remediation {
+                            println!("       \x1b[36mRemediation:\x1b[0m {}", r);
+                        }
+                    }
+                }
+            }
+            println!(
+                "\nDiagnostics complete: {} passed, {} warnings, {} failures.\n",
+                passed, warned, failed
+            );
+            return Ok(if failed > 0 {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            });
+        }
+        _ => {}
     }
 
     if cli.command.is_none() {
@@ -76,75 +174,57 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let store = FileVaultStore::new(data_dir.clone());
     let service = SigilService::new(store.clone());
 
+    let needs_local_initial_unlock = matches!(
+        cli.command,
+        None | Some(cli::Commands::ImportCredentials { .. })
+            | Some(cli::Commands::ExportVault { .. })
+            | Some(cli::Commands::ImportVault { .. })
+    );
+
     // Resolve headless unlock password if provided via CLI flag, file, or environment variable
-    let mut initial_password = if let Some(ref path) = cli.password_file {
-        match std::fs::read_to_string(path) {
-            Ok(content) => Some(content.trim_end_matches(&['\r', '\n'][..]).to_string()),
-            Err(e) => {
-                error!("Failed to read password file at {}: {}", path.display(), e);
-                None
-            }
+    let initial_password: Option<SecretString> = if needs_local_initial_unlock {
+        if let Some(ref path) = cli.password_file {
+            let content =
+                Zeroizing::new(std::fs::read_to_string(path).map_err(|e| {
+                    format!("Failed to read password file at {}: {e}", path.display())
+                })?);
+            Some(SecretString::new(
+                content.trim_end_matches(&['\r', '\n'][..]),
+            ))
+        } else {
+            cli.password.take().map(SecretString::new)
         }
     } else {
-        cli.password.take()
+        None
     };
 
     let mut vault_pwd_for_backup = initial_password.clone();
 
-    if let Some(ref mut pwd) = initial_password {
+    if let Some(pwd) = initial_password {
         if !pwd.is_empty() {
-            match service.unlock_with_password(pwd).await {
+            match service.unlock_with_password(pwd.as_str()).await {
                 Ok(_) => info!("Vault initialized/unlocked from CLI password configuration."),
                 Err(e) => error!(
                     "Failed to initialize/unlock vault with provided password: {}",
                     e
                 ),
             }
-            pwd.zeroize();
         }
     }
 
-    // Handle subcommands if specified
-    if let Some(cmd) = cli.command.clone() {
+    // Handle subcommands if specified (`take()` avoids cloning secret-bearing
+    // CLI fields and guarantees every SecretString runs Drop on return).
+    if let Some(cmd) = cli.command.take() {
+        let is_backup_cmd = matches!(
+            cmd,
+            cli::Commands::ExportVault { .. } | cli::Commands::ImportVault { .. }
+        );
+        if !is_backup_cmd {
+            vault_pwd_for_backup = None;
+        }
         match cmd {
-            cli::Commands::Status => {
-                let socket_path = cli.resolve_socket_path();
-                let client = sigil_client::SigilClient::new(&socket_path);
-                match client.ping().await {
-                    Ok(_) => {
-                        let lock_state = client
-                            .get_lock_status()
-                            .await
-                            .unwrap_or(sigil_types::LockState::Locked);
-                        println!("Sigil Credential Daemon: RUNNING");
-                        println!("Lock State:              {:?}", lock_state);
-                        println!("Socket:                  {}", socket_path.display());
-                        println!("Storage:                 {}", data_dir.display());
-                    }
-                    Err(_) => {
-                        println!("Sigil Credential Daemon: STOPPED (Socket unresponsive)");
-                        println!("Socket:                  {}", socket_path.display());
-                        println!("Storage:                 {}", data_dir.display());
-                        println!(
-                            "\nTo start daemon via systemd: systemctl --user start sigil.socket"
-                        );
-                    }
-                }
-                return Ok(());
-            }
-            cli::Commands::Lock => {
-                let socket_path = cli.resolve_socket_path();
-                let client = sigil_client::SigilClient::new(&socket_path);
-                match client.lock().await {
-                    Ok(_) => {
-                        println!("Vault successfully locked. In-memory keys zeroized.");
-                        return Ok(());
-                    }
-                    Err(e) => {
-                        eprintln!("Failed to lock running daemon: {e}");
-                        std::process::exit(1);
-                    }
-                }
+            cli::Commands::Status | cli::Commands::Lock | cli::Commands::Doctor => {
+                unreachable!("dispatched before vault initialization")
             }
             cli::Commands::Unlock {
                 password,
@@ -155,81 +235,79 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 let client = sigil_client::SigilClient::new(&socket_path);
                 let daemon_running = client.ping().await.is_ok();
 
-                if let Some(mut rkey) = recovery_key {
+                if let Some(rkey) = recovery_key.map(SecretString::new) {
                     if daemon_running {
-                        match client.unlock_with_recovery_key(&rkey).await {
+                        match client.unlock_with_recovery_key(rkey.as_str()).await {
                             Ok(_) => {
-                                rkey.zeroize();
                                 println!("Vault unlocked successfully via recovery key.");
-                                return Ok(());
+                                return Ok(ExitCode::SUCCESS);
                             }
                             Err(e) => {
-                                rkey.zeroize();
                                 eprintln!("Failed to unlock vault via recovery key: {e}");
-                                std::process::exit(1);
+                                return Ok(ExitCode::FAILURE);
                             }
                         }
                     } else {
-                        match service.unlock_with_recovery_key(&rkey).await {
+                        match service.unlock_with_recovery_key(rkey.as_str()).await {
                             Ok(_) => {
-                                rkey.zeroize();
                                 println!("Local vault verified and unlocked via recovery key.");
-                                return Ok(());
+                                return Ok(ExitCode::SUCCESS);
                             }
                             Err(e) => {
-                                rkey.zeroize();
                                 eprintln!("Failed to unlock local vault via recovery key: {e}");
-                                std::process::exit(1);
+                                return Ok(ExitCode::FAILURE);
                             }
                         }
                     }
                 }
 
-                let mut pwd = if let Some(p) = password {
-                    p
+                let pwd: SecretString = if let Some(p) = password {
+                    SecretString::new(p)
                 } else if let Some(ref pf) = password_file {
-                    std::fs::read_to_string(pf)
-                        .map(|c| c.trim_end_matches(&['\r', '\n'][..]).to_string())
-                        .unwrap_or_default()
+                    match std::fs::read_to_string(pf) {
+                        Ok(c) => {
+                            let c = Zeroizing::new(c);
+                            SecretString::new(c.trim_end_matches(&['\r', '\n'][..]))
+                        }
+                        Err(e) => {
+                            eprintln!("Error: Failed to read password file {}: {e}", pf.display());
+                            return Ok(ExitCode::FAILURE);
+                        }
+                    }
                 } else {
                     terminal::read_password_prompt("Enter master vault password: ")
-                        .map(|g| g.into_inner())
-                        .unwrap_or_default()
+                        .unwrap_or_else(|_| SecretString::new(""))
                 };
 
                 if pwd.is_empty() {
                     eprintln!("Error: Password cannot be empty.");
-                    std::process::exit(1);
+                    return Ok(ExitCode::FAILURE);
                 }
 
                 if daemon_running {
-                    match client.unlock_with_password(&pwd).await {
+                    match client.unlock_with_password(pwd.as_str()).await {
                         Ok(_) => {
-                            pwd.zeroize();
                             println!("Vault unlocked successfully.");
-                            return Ok(());
+                            return Ok(ExitCode::SUCCESS);
                         }
                         Err(e) => {
-                            pwd.zeroize();
                             eprintln!("Failed to unlock running daemon: {e}");
-                            std::process::exit(1);
+                            return Ok(ExitCode::FAILURE);
                         }
                     }
                 } else {
-                    match service.unlock_with_password(&pwd).await {
+                    match service.unlock_with_password(pwd.as_str()).await {
                         Ok(_) => {
-                            pwd.zeroize();
                             println!("Local vault master password verified successfully.");
                             println!("\n[NOTE] The background daemon is not currently running.");
                             println!("To start the daemon and enable D-Bus Secret Service, run:");
                             println!("    systemctl --user start sigil.service");
                             println!("or start it in the background: sigil &");
-                            return Ok(());
+                            return Ok(ExitCode::SUCCESS);
                         }
                         Err(e) => {
-                            pwd.zeroize();
                             eprintln!("Failed to unlock local vault: {e}");
-                            std::process::exit(1);
+                            return Ok(ExitCode::FAILURE);
                         }
                     }
                 }
@@ -242,68 +320,63 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 let client = sigil_client::SigilClient::new(&socket_path);
                 let daemon_running = client.ping().await.is_ok();
 
-                let mut secret = if let Some(s) = recovery_secret {
-                    s
+                let secret = if let Some(s) = recovery_secret {
+                    SecretString::new(s)
                 } else {
                     terminal::read_password_prompt(
                         "Enter previous password or emergency recovery key: ",
                     )
-                    .map(|g| g.into_inner())
-                    .unwrap_or_default()
+                    .unwrap_or_else(|_| SecretString::new(""))
                 };
 
                 if secret.is_empty() {
                     eprintln!("Error: Recovery secret cannot be empty.");
-                    std::process::exit(1);
+                    return Ok(ExitCode::FAILURE);
                 }
 
-                let mut new_pwd = if let Some(p) = new_password {
-                    p
+                let new_pwd = if let Some(p) = new_password {
+                    SecretString::new(p)
                 } else {
                     terminal::read_password_prompt(
                         "Enter new session password to re-encrypt Slot 0: ",
                     )
-                    .map(|g| g.into_inner())
-                    .unwrap_or_default()
+                    .unwrap_or_else(|_| SecretString::new(""))
                 };
 
                 if new_pwd.is_empty() {
-                    secret.zeroize();
                     eprintln!("Error: New password cannot be empty.");
-                    std::process::exit(1);
+                    return Ok(ExitCode::FAILURE);
                 }
 
                 if daemon_running {
-                    match client.recover_and_sync(&secret, &new_pwd).await {
+                    match client
+                        .recover_and_sync(secret.as_str(), new_pwd.as_str())
+                        .await
+                    {
                         Ok(_) => {
-                            secret.zeroize();
-                            new_pwd.zeroize();
                             println!("Vault successfully recovered and synchronized with new session password.");
-                            return Ok(());
+                            return Ok(ExitCode::SUCCESS);
                         }
                         Err(e) => {
-                            secret.zeroize();
-                            new_pwd.zeroize();
                             eprintln!("Recovery failed on running daemon: {e}");
-                            std::process::exit(1);
+                            return Ok(ExitCode::FAILURE);
                         }
                     }
                 } else {
-                    match service.recover_and_sync(&secret, &new_pwd).await {
+                    match service
+                        .recover_and_sync(secret.as_str(), new_pwd.as_str())
+                        .await
+                    {
                         Ok(_) => {
-                            secret.zeroize();
-                            new_pwd.zeroize();
                             println!(
                                 "Local vault successfully recovered and Slot 0 re-synchronized."
                             );
                             println!("\n[NOTE] Start the daemon to resume service: systemctl --user start sigil.service");
-                            return Ok(());
+                            return Ok(ExitCode::SUCCESS);
                         }
                         Err(e) => {
-                            secret.zeroize();
-                            new_pwd.zeroize();
                             eprintln!("Local vault recovery failed: {e}");
-                            std::process::exit(1);
+                            return Ok(ExitCode::FAILURE);
                         }
                     }
                 }
@@ -319,116 +392,73 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     if daemon_running {
                         if client.is_locked().await.unwrap_or(true) {
                             eprintln!("Error: Vault is locked. Please run 'sigil unlock' first.");
-                            std::process::exit(1);
+                            return Ok(ExitCode::FAILURE);
                         }
-                        if let Err(e) = client.enroll_recovery_key(&rkey).await {
+                        if let Err(e) = client.enroll_recovery_key(rkey.as_str()).await {
                             eprintln!("Error enrolling recovery key in running daemon: {e}");
-                            std::process::exit(1);
+                            return Ok(ExitCode::FAILURE);
                         }
                     } else {
                         if service.is_locked().await {
-                            let mut pwd = terminal::read_password_prompt(
+                            let pwd = terminal::read_password_prompt(
                                 "Enter master vault password to enroll recovery key: ",
                             )
-                            .map(|g| g.into_inner())
-                            .unwrap_or_default();
-                            if let Err(e) = service.unlock_with_password(&pwd).await {
-                                pwd.zeroize();
+                            .unwrap_or_else(|_| SecretString::new(""));
+                            if let Err(e) = service.unlock_with_password(pwd.as_str()).await {
                                 eprintln!("Failed to unlock local vault: {e}");
-                                std::process::exit(1);
+                                return Ok(ExitCode::FAILURE);
                             }
-                            pwd.zeroize();
                         }
-                        if let Err(e) = service.enroll_recovery_key(&rkey).await {
+                        if let Err(e) = service.enroll_recovery_key(rkey.as_str()).await {
                             eprintln!("Error enrolling recovery key in local vault: {e}");
-                            std::process::exit(1);
+                            return Ok(ExitCode::FAILURE);
                         }
                     }
 
                     println!("\n==============================================================");
                     println!("YOUR EMERGENCY RECOVERY KEY:");
                     println!();
-                    println!("    {}", rkey);
+                    println!("    {}", rkey.as_str());
                     println!();
                     println!("Write this key down and store it in a secure location.");
                     println!("It can be used to recover access to your credentials if your");
                     println!("system login password is lost or desynchronized.");
                     println!("==============================================================\n");
-                    return Ok(());
+                    return Ok(ExitCode::SUCCESS);
                 }
                 cli::RecoveryKeyAction::Verify { key } => {
                     let rkey = if let Some(k) = key {
-                        k
+                        SecretString::new(k)
                     } else {
                         terminal::read_password_prompt("Enter recovery key to verify: ")
-                            .map(|g| g.into_inner())
-                            .unwrap_or_default()
+                            .unwrap_or_else(|_| SecretString::new(""))
                     };
-                    match store.unseal_slot_with_recovery_key(&rkey) {
+                    match store.unseal_slot_with_recovery_key(rkey.as_str()) {
                         Ok(_) => {
                             println!("Recovery key is VALID for Slot 1.");
-                            return Ok(());
+                            return Ok(ExitCode::SUCCESS);
                         }
                         Err(e) => {
                             eprintln!("Recovery key verification FAILED: {e}");
-                            std::process::exit(1);
+                            return Ok(ExitCode::FAILURE);
                         }
                     }
                 }
             },
-            cli::Commands::Doctor => {
-                let socket_path = cli.resolve_socket_path();
-                let checks = doctor::run_diagnostics(&data_dir, &socket_path).await;
-                println!("\n=== Sigil Desktop Infrastructure Diagnostic Doctor ===\n");
-                let mut passed = 0;
-                let mut warned = 0;
-                let mut failed = 0;
-
-                for c in checks {
-                    match c.status {
-                        doctor::CheckStatus::Pass => {
-                            passed += 1;
-                            println!("[\x1b[32mPASS\x1b[0m] {}: {}", c.name, c.message);
-                        }
-                        doctor::CheckStatus::Warn => {
-                            warned += 1;
-                            println!("[\x1b[33mWARN\x1b[0m] {}: {}", c.name, c.message);
-                            if let Some(r) = c.remediation {
-                                println!("       \x1b[36mRemediation:\x1b[0m {}", r);
-                            }
-                        }
-                        doctor::CheckStatus::Fail => {
-                            failed += 1;
-                            println!("[\x1b[31mFAIL\x1b[0m] {}: {}", c.name, c.message);
-                            if let Some(r) = c.remediation {
-                                println!("       \x1b[36mRemediation:\x1b[0m {}", r);
-                            }
-                        }
-                    }
-                }
-                println!(
-                    "\nDiagnostics complete: {} passed, {} warnings, {} failures.\n",
-                    passed, warned, failed
-                );
-                return Ok(());
-            }
             cli::Commands::ImportCredentials {
                 input,
                 collection,
                 format,
             } => {
                 if service.is_locked().await {
-                    let mut pwd = terminal::read_password_prompt(
+                    let pwd = terminal::read_password_prompt(
                         "Enter master vault password to import credentials: ",
                     )
-                    .map(|g| g.into_inner())
-                    .unwrap_or_default();
-                    if let Err(e) = service.unlock_with_password(&pwd).await {
-                        pwd.zeroize();
+                    .unwrap_or_else(|_| SecretString::new(""));
+                    if let Err(e) = service.unlock_with_password(pwd.as_str()).await {
                         eprintln!("Failed to unlock vault for import: {e}");
-                        std::process::exit(1);
+                        return Ok(ExitCode::FAILURE);
                     }
-                    pwd.zeroize();
                 }
 
                 match import::import_credentials_file(
@@ -444,11 +474,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
                             "Successfully imported {} credentials into collection '{}'.",
                             count, collection
                         );
-                        return Ok(());
+                        return Ok(ExitCode::SUCCESS);
                     }
                     Err(e) => {
                         eprintln!("Import failed: {e}");
-                        std::process::exit(1);
+                        return Ok(ExitCode::FAILURE);
                     }
                 }
             }
@@ -460,20 +490,32 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     eprintln!(
                         "Error: Vault must be unlocked with --password or --password-file to perform export."
                     );
-                    std::process::exit(1);
+                    return Ok(ExitCode::FAILURE);
                 }
-                let mut pwd = archive_password
+                let pwd = archive_password
+                    .map(SecretString::new)
                     .or_else(|| vault_pwd_for_backup.take())
-                    .unwrap_or_default();
+                    .unwrap_or_else(|| SecretString::new(""));
                 if pwd.is_empty() {
                     eprintln!("Error: Archive encryption password required (--archive-password or --password)");
-                    std::process::exit(1);
+                    return Ok(ExitCode::FAILURE);
                 }
-                let bytes = service.export_vault_archive(&pwd).await?;
-                pwd.zeroize();
-                std::fs::write(&output, bytes)?;
+                let bytes = service.export_vault_archive(pwd.as_str()).await?;
+                drop(pwd);
+                {
+                    use std::io::Write;
+                    use std::os::unix::fs::OpenOptionsExt;
+                    let mut file = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .mode(0o600)
+                        .open(&output)?;
+                    file.write_all(&bytes)?;
+                    file.sync_all()?;
+                }
                 println!("Vault backup successfully exported to {}", output.display());
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             cli::Commands::ImportVault {
                 input,
@@ -483,31 +525,29 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     eprintln!(
                         "Error: Vault must be unlocked with --password or --password-file to perform import."
                     );
-                    std::process::exit(1);
+                    return Ok(ExitCode::FAILURE);
                 }
                 let bytes = std::fs::read(&input)?;
-                let mut pwd = archive_password
+                let pwd = archive_password
+                    .map(SecretString::new)
                     .or_else(|| vault_pwd_for_backup.take())
-                    .unwrap_or_default();
+                    .unwrap_or_else(|| SecretString::new(""));
                 if pwd.is_empty() {
                     eprintln!("Error: Archive decryption password required (--archive-password or --password)");
-                    std::process::exit(1);
+                    return Ok(ExitCode::FAILURE);
                 }
-                let count = service.import_vault_archive(&bytes, &pwd).await?;
-                pwd.zeroize();
+                let count = service.import_vault_archive(&bytes, pwd.as_str()).await?;
                 println!(
                     "Successfully imported {} credentials from {}",
                     count,
                     input.display()
                 );
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             cli::Commands::Profile { .. } => unreachable!("dispatched before vault initialization"),
         }
     }
-    if let Some(ref mut p) = vault_pwd_for_backup {
-        p.zeroize();
-    }
+    drop(vault_pwd_for_backup);
 
     if service.is_locked().await {
         if store.exists() {
@@ -524,18 +564,27 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     }
 
+    // Create one shared interactive prompter coordinator so concurrent unlock
+    // requests from both Native IPC (Secret Portal) and D-Bus Secret Service
+    // share a single `sigil-prompter` window and a shared crash cooldown.
+    let socket_path = cli.resolve_socket_path();
+    let prompter_coordinator: Arc<dyn UnlockCoordinator> = Arc::new(PrompterCoordinator::new(
+        Some(socket_path.clone()),
+        InteractiveUnlockConfig {
+            enabled: true,
+            ..Default::default()
+        },
+    ));
+
     // Spawn Native IPC server with interactive unlock prompting and strict
     // portal peer authorization enabled (ADR-0009).
-    let socket_path = cli.resolve_socket_path();
-    let dbus_socket_path = socket_path.clone();
     let ipc_service = service.clone();
-    tokio::spawn(async move {
+    let ipc_coordinator = Arc::clone(&prompter_coordinator);
+    let mut ipc_handle = tokio::spawn(async move {
         let server = NativeIpcServer::new(socket_path, ipc_service)
-            .with_interactive_unlock(true)
+            .with_prompter_coordinator(ipc_coordinator)
             .with_portal_peer_policy(PortalPeerPolicy::from_env());
-        if let Err(e) = server.run().await {
-            error!("Native IPC server terminated with error: {}", e);
-        }
+        server.run().await
     });
 
     // Spawn logind lock listener
@@ -543,17 +592,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // Setup Secret Service D-Bus interface
     let secret_service =
-        SecretServiceDbus::new(service.clone()).with_socket_path(dbus_socket_path.clone());
+        SecretServiceDbus::new(service.clone()).with_prompter_coordinator(prompter_coordinator);
     let sessions = secret_service.sessions.clone();
-    let prompt = Prompt {
-        path: zbus::zvariant::OwnedObjectPath::try_from("/org/freedesktop/secrets/prompt/default")
-            .unwrap(),
-        target_objects: Vec::new(),
-        service: service.clone(),
-        sessions: sessions.clone(),
-        dismissed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        socket_path: Some(dbus_socket_path),
-    };
+    let prompts = secret_service.prompts.clone();
 
     let default_login_col = Collection {
         id: "login".into(),
@@ -563,7 +604,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let conn = connection::Builder::session()?
         .name("org.freedesktop.secrets")?
         .serve_at("/org/freedesktop/secrets", secret_service)?
-        .serve_at("/org/freedesktop/secrets/prompt/default", prompt)?
         .serve_at(
             "/org/freedesktop/secrets/collection/login",
             default_login_col.clone(),
@@ -595,12 +635,35 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
 
     spawn_session_reaper(conn.clone(), sessions);
+    spawn_prompt_reaper(conn.clone(), prompts);
     let _conn = conn;
 
     info!("sigil successfully registered on D-Bus as org.freedesktop.secrets.");
 
-    // Keep daemon running
-    std::future::pending::<()>().await;
+    // Wait for SIGTERM, SIGINT, or unexpected Native IPC server termination and
+    // explicitly zeroize in-memory keys before exit.
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let exit_code = tokio::select! {
+        _ = tokio::signal::ctrl_c() => {
+            info!("Received SIGINT; locking vault and shutting down.");
+            ExitCode::SUCCESS
+        }
+        _ = sigterm.recv() => {
+            info!("Received SIGTERM; locking vault and shutting down.");
+            ExitCode::SUCCESS
+        }
+        res = &mut ipc_handle => {
+            match res {
+                Ok(Err(e)) => error!("Native IPC server terminated with error: {}", e),
+                Ok(Ok(())) => error!("Native IPC server exited unexpectedly"),
+                Err(e) => error!("Native IPC server task panicked: {}", e),
+            }
+            ExitCode::FAILURE
+        }
+    };
+    if let Err(e) = service.lock().await {
+        warn!("Error locking vault during shutdown: {}", e);
+    }
 
-    Ok(())
+    Ok(exit_code)
 }

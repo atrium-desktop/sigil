@@ -13,7 +13,6 @@ async = ["dep:tokio"]
 
 [dependencies]
 sigil-types = { path = "../sigil-types" }
-serde = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
 libc = { workspace = true }
 zeroize = { workspace = true, features = ["derive"] }

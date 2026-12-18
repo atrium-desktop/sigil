@@ -14,6 +14,13 @@ pub struct SecretStruct {
     pub content_type: String,
 }
 
+impl Drop for SecretStruct {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.value.zeroize();
+    }
+}
+
 pub struct Item {
     pub collection_id: String,
     pub item_id: String,
@@ -39,7 +46,7 @@ impl Item {
             let _ = conn.object_server().remove::<Item, _>(&item_path).await;
         }
 
-        Ok(ObjectPath::from_static_str("/").unwrap())
+        Ok(ObjectPath::from_static_str_unchecked("/"))
     }
 
     // zbus treats the return type of a method as the tuple of D-Bus output
@@ -53,10 +60,12 @@ impl Item {
         #[zbus(header)] header: zbus::message::Header<'_>,
         session_path: OwnedObjectPath,
     ) -> Result<(SecretStruct,), crate::error::SecretServiceError> {
-        let sessions = self.sessions.read().await;
-        let session = sessions.get(&session_path).ok_or_else(|| {
-            crate::error::SecretServiceError::InvalidArgs("Session not found".into())
-        })?;
+        let session = {
+            let sessions = self.sessions.read().await;
+            sessions.get(&session_path).cloned().ok_or_else(|| {
+                crate::error::SecretServiceError::InvalidArgs("Session not found".into())
+            })?
+        };
         session
             .verify_owner(header.sender().map(|s| s.as_str()))
             .map_err(crate::error::SecretServiceError::Failed)?;
@@ -88,10 +97,13 @@ impl Item {
         #[zbus(header)] header: zbus::message::Header<'_>,
         secret: SecretStruct,
     ) -> zbus::fdo::Result<()> {
-        let sessions = self.sessions.read().await;
-        let session = sessions
-            .get(&secret.session)
-            .ok_or_else(|| zbus::fdo::Error::InvalidArgs("Session not found".into()))?;
+        let session = {
+            let sessions = self.sessions.read().await;
+            sessions
+                .get(&secret.session)
+                .cloned()
+                .ok_or_else(|| zbus::fdo::Error::InvalidArgs("Session not found".into()))?
+        };
         session
             .verify_owner(header.sender().map(|s| s.as_str()))
             .map_err(zbus::fdo::Error::AccessDenied)?;
@@ -139,28 +151,8 @@ impl Item {
 
     #[zbus(property)]
     async fn set_label(&self, new_label: String) -> zbus::Result<()> {
-        let record = self
-            .service
-            .get_item(&self.collection_id, &self.item_id)
-            .await
-            .map_err(|e| zbus::Error::FDO(Box::new(zbus::fdo::Error::Failed(e.to_string()))))?;
-
-        let secret = self
-            .service
-            .get_item_secret(&self.collection_id, &self.item_id)
-            .await
-            .map_err(|e| zbus::Error::FDO(Box::new(zbus::fdo::Error::Failed(e.to_string()))))?;
-
         self.service
-            .set_item(
-                &self.collection_id,
-                &self.item_id,
-                &new_label,
-                record.attributes,
-                secret.as_slice(),
-                &record.content_type,
-                true,
-            )
+            .update_item_label(&self.collection_id, &self.item_id, &new_label)
             .await
             .map_err(|e| zbus::Error::FDO(Box::new(zbus::fdo::Error::Failed(e.to_string()))))?;
         Ok(())
@@ -178,28 +170,8 @@ impl Item {
 
     #[zbus(property)]
     async fn set_attributes(&self, new_attrs: HashMap<String, String>) -> zbus::Result<()> {
-        let record = self
-            .service
-            .get_item(&self.collection_id, &self.item_id)
-            .await
-            .map_err(|e| zbus::Error::FDO(Box::new(zbus::fdo::Error::Failed(e.to_string()))))?;
-
-        let secret = self
-            .service
-            .get_item_secret(&self.collection_id, &self.item_id)
-            .await
-            .map_err(|e| zbus::Error::FDO(Box::new(zbus::fdo::Error::Failed(e.to_string()))))?;
-
         self.service
-            .set_item(
-                &self.collection_id,
-                &self.item_id,
-                &record.label,
-                new_attrs,
-                secret.as_slice(),
-                &record.content_type,
-                true,
-            )
+            .update_item_attributes(&self.collection_id, &self.item_id, new_attrs)
             .await
             .map_err(|e| zbus::Error::FDO(Box::new(zbus::fdo::Error::Failed(e.to_string()))))?;
         Ok(())

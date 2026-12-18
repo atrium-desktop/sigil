@@ -21,8 +21,15 @@ fn apply_process_hardening() {
             rlim_max: 0,
         };
         let _ = libc::setrlimit(libc::RLIMIT_CORE, &rlim);
-        // Opportunistically pin memory pages to prevent swapping sensitive input buffers.
-        let _ = libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE);
+        // NOTE: Do NOT call `mlockall(MCL_CURRENT | MCL_FUTURE)` here.
+        // `sigil-prompter` is a Vulkan/Wayland/FreeType GUI process whose
+        // virtual mappings (GPU buffers, glyph atlases, font files, glibc
+        // arenas) easily exceed default `RLIMIT_MEMLOCK`. With `MCL_FUTURE`
+        // active, Linux fails subsequent `mmap()` calls with `EAGAIN`,
+        // breaking font loading and crashing the renderer (`Platform(1)` /
+        // SIGSEGV). Sensitive input buffers are zeroized on drop, and the
+        // master key itself lives inside the headless `sigil` daemon's
+        // `LockedKeyBox`.
     }
 }
 
@@ -84,6 +91,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             window::window_set_min_size(bounds.min.0, bounds.min.1);
             window::window_set_max_size(bounds.max.0, bounds.max.1);
             let mut ui_ctx = host.ui();
+            #[cfg(debug_assertions)]
+            ui_ctx.set_panic_on_duplicate_id(true);
             start_state.borrow_mut().icons = PrompterIcons::register(&mut ui_ctx);
             true
         })
@@ -101,8 +110,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use optics_app::ui::{key, TextBuf};
-    use optics_app::{Input, Ui};
+    use optics_app::ui::{key, A11yRole, TextBuf};
+    use optics_app::{HeadlessApp, HeadlessConfig, Input, Ui};
     use sigil_prompter::backend::{BackendError, VaultBackend};
     use sigil_prompter::state::{BannerTone, FIELD_NEW_PASSWORD, FIELD_PRIMARY_SECRET};
     use std::sync::Mutex;
@@ -193,6 +202,12 @@ mod tests {
         }
     }
 
+    fn headless_ui() -> Ui {
+        let mut ui_ctx = Ui::headless().expect("headless ui");
+        ui_ctx.set_panic_on_duplicate_id(true);
+        ui_ctx
+    }
+
     fn input() -> Input {
         Input::new((460.0, 340.0), 1.0 / 60.0)
     }
@@ -212,7 +227,7 @@ mod tests {
 
     #[test]
     fn empty_password_fails_but_whitespace_in_passwords_is_preserved() {
-        let mut ui_ctx = Ui::headless().expect("headless ui");
+        let mut ui_ctx = headless_ui();
         let backend = Arc::new(MockBackend::new());
         let mut state = PrompterState::new(backend.clone(), PromptMode::UnlockPassword);
         assert_eq!(state.banner, None);
@@ -272,7 +287,7 @@ mod tests {
 
     #[test]
     fn headless_frames_register_icons_and_render_all_modes() {
-        let mut ui_ctx = Ui::headless().expect("headless ui");
+        let mut ui_ctx = headless_ui();
         let backend = Arc::new(MockBackend::new());
         let mut state = PrompterState::new(backend, PromptMode::UnlockPassword);
         state.icons = PrompterIcons::register(&mut ui_ctx);
@@ -329,7 +344,7 @@ mod tests {
 
     #[test]
     fn password_unlock_success_wipes_buffer_and_closes() {
-        let mut ui_ctx = Ui::headless().expect("headless ui");
+        let mut ui_ctx = headless_ui();
         let backend = MockBackend::with_password_result(Ok(()));
         let mut state = PrompterState::new(backend.clone(), PromptMode::UnlockPassword);
         state.primary_secret.set("correct-password");
@@ -345,7 +360,7 @@ mod tests {
 
     #[test]
     fn incorrect_password_shows_error_shakes_and_refocuses() {
-        let mut ui_ctx = Ui::headless().expect("headless ui");
+        let mut ui_ctx = headless_ui();
         let backend = MockBackend::with_password_result(Err(BackendError::IncorrectCredentials));
         let mut state = PrompterState::new(backend, PromptMode::UnlockPassword);
         state.primary_secret.set("wrong");
@@ -375,7 +390,7 @@ mod tests {
 
     #[test]
     fn desynced_unlock_transitions_into_recovery_mode() {
-        let mut ui_ctx = Ui::headless().expect("headless ui");
+        let mut ui_ctx = headless_ui();
         let backend = MockBackend::with_password_result(Err(BackendError::Desynced));
         let mut state = PrompterState::new(backend, PromptMode::UnlockPassword);
         state.primary_secret.set("my-password");
@@ -392,7 +407,7 @@ mod tests {
 
     #[test]
     fn recovery_key_and_desync_recovery_actions_dispatch_correctly() {
-        let mut ui_ctx = Ui::headless().expect("headless ui");
+        let mut ui_ctx = headless_ui();
 
         let rk_backend = MockBackend::with_recovery_key_result(Ok(()));
         let mut rk_state = PrompterState::new(rk_backend.clone(), PromptMode::UnlockRecoveryKey);
@@ -421,7 +436,7 @@ mod tests {
 
     #[test]
     fn return_and_escape_keys_behave_correctly() {
-        let mut ui_ctx = Ui::headless().expect("headless ui");
+        let mut ui_ctx = headless_ui();
         let backend = Arc::new(MockBackend::new());
         let mut state = PrompterState::new(backend, PromptMode::UnlockPassword);
         run_frame(&mut ui_ctx, &mut state, &input());
@@ -457,5 +472,236 @@ mod tests {
         let anim = state.tick(1.0 / 60.0, true);
         assert!(!anim);
         assert_eq!(state.shake_offset_px(), 0.0);
+    }
+
+    fn start_headless_prompter_with_motion(
+        backend: Arc<dyn VaultBackend>,
+        initial_mode: PromptMode,
+        reduced_motion: bool,
+    ) -> (HeadlessApp<'static>, Rc<RefCell<PrompterState>>) {
+        let bounds = initial_mode.window_bounds();
+        let (init_w, init_h) = bounds.initial;
+        let state = Rc::new(RefCell::new(PrompterState::new(backend, initial_mode)));
+        let start_state = Rc::clone(&state);
+        let stop_state = Rc::clone(&state);
+        let build_state = Rc::clone(&state);
+
+        let config = Config::new("Unlock Sigil Vault")
+            .expect("valid title")
+            .app_id("org.sigil.Prompter.Test")
+            .expect("valid app_id")
+            .size(init_w, init_h);
+
+        let app = HeadlessApp::builder(config, HeadlessConfig::cpu())
+            .on_start(move |host| {
+                let mut ui_ctx = host.ui();
+                ui_ctx.set_panic_on_duplicate_id(true);
+                ui_ctx.set_reduced_motion(reduced_motion);
+                start_state.borrow_mut().icons = PrompterIcons::register(&mut ui_ctx);
+                true
+            })
+            .on_stop(move |host| {
+                let mut ui_ctx = host.ui();
+                stop_state.borrow_mut().icons.unregister(&mut ui_ctx);
+            })
+            .start(move |frame, input| {
+                ui::build(&mut build_state.borrow_mut(), frame, input);
+            })
+            .expect("start headless prompter");
+
+        (app, state)
+    }
+
+    fn start_headless_prompter(
+        backend: Arc<dyn VaultBackend>,
+        initial_mode: PromptMode,
+    ) -> (HeadlessApp<'static>, Rc<RefCell<PrompterState>>) {
+        start_headless_prompter_with_motion(backend, initial_mode, false)
+    }
+
+    fn step_until_idle(app: &mut HeadlessApp<'_>, state: &Rc<RefCell<PrompterState>>) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while state.borrow().busy && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+            app.step(1.0 / 60.0).expect("step headless app");
+        }
+        assert!(!state.borrow().busy, "worker did not finish in time");
+        // Step one more frame so UI observes the worker outcome and calls Application::quit().
+        app.step(1.0 / 60.0).expect("step after worker completion");
+    }
+
+    #[test]
+    fn headless_app_semantic_unlock_flow_renders_and_quits_on_success() {
+        let backend = MockBackend::with_password_result(Ok(()));
+        let (mut app, state) = start_headless_prompter(backend.clone(), PromptMode::UnlockPassword);
+
+        assert!(app.last_presented());
+        assert!(!app.is_closed());
+        assert!(!state.borrow().icons.shield_lock.is_none());
+
+        let pixels = app.read_pixels().expect("read headless pixels");
+        assert!(!pixels.is_empty());
+
+        app.type_into_role(A11yRole::TextField, "my-secret-pass")
+            .expect("type password into text field");
+        assert_eq!(state.borrow().primary_secret.as_str(), "my-secret-pass");
+
+        app.click(A11yRole::Button, "Unlock")
+            .expect("click Unlock button");
+        step_until_idle(&mut app, &state);
+
+        assert!(state.borrow().should_close);
+        assert!(app.is_closed());
+        assert_eq!(backend.calls(), vec!["unlock_password"]);
+        assert_eq!(backend.captured_secrets(), vec!["my-secret-pass"]);
+
+        drop(app);
+        assert!(state.borrow().icons.shield_lock.is_none());
+    }
+
+    #[test]
+    fn headless_app_cancel_button_quits_without_calling_backend() {
+        let backend = Arc::new(MockBackend::new());
+        let (mut app, state) = start_headless_prompter(backend.clone(), PromptMode::UnlockPassword);
+
+        app.click(A11yRole::Button, "Cancel")
+            .expect("click Cancel button");
+
+        assert!(state.borrow().should_close);
+        assert!(app.is_closed());
+        assert!(backend.calls().is_empty());
+    }
+
+    #[test]
+    fn headless_app_wrong_password_shows_error_banner_and_stays_open() {
+        let backend = MockBackend::with_password_result(Err(BackendError::IncorrectCredentials));
+        let (mut app, state) = start_headless_prompter(backend.clone(), PromptMode::UnlockPassword);
+
+        let before = app.read_pixels().expect("pixels before submit");
+        app.type_into_role(A11yRole::TextField, "wrong-pass")
+            .expect("type wrong password");
+        app.click(A11yRole::Button, "Unlock")
+            .expect("click Unlock button");
+        step_until_idle(&mut app, &state);
+
+        assert!(!app.is_closed());
+        assert_eq!(state.borrow().failed_attempts, 1);
+        app.find(A11yRole::Label, "Incorrect password. Please try again.")
+            .expect("error banner label must appear in accessibility tree");
+
+        let after = app.read_pixels().expect("pixels after error");
+        assert_ne!(
+            before, after,
+            "error banner must visibly change rendered pixels"
+        );
+    }
+
+    #[test]
+    fn headless_app_escape_key_quits_without_calling_backend() {
+        let backend = Arc::new(MockBackend::new());
+        let (mut app, state) = start_headless_prompter(backend.clone(), PromptMode::UnlockPassword);
+
+        app.press_key(key::ESCAPE, 0).expect("press Escape");
+
+        assert!(state.borrow().should_close);
+        assert!(app.is_closed());
+        assert!(backend.calls().is_empty());
+    }
+
+    #[test]
+    fn headless_app_recovery_key_tab_switches_mode_and_trims_submission() {
+        let backend = MockBackend::with_recovery_key_result(Ok(()));
+        let (mut app, state) = start_headless_prompter(backend.clone(), PromptMode::UnlockPassword);
+
+        app.click(A11yRole::Button, "Recovery Key")
+            .expect("click Recovery Key tab");
+        assert_eq!(state.borrow().mode, PromptMode::UnlockRecoveryKey);
+        app.step(1.0 / 60.0).expect("step after mode switch");
+        app.find(A11yRole::Label, "Unlock with Recovery Key")
+            .expect("recovery key header must render");
+
+        app.type_into_role(A11yRole::TextField, "  SIGIL-ABCD-EFGH  ")
+            .expect("type recovery key");
+        app.click(A11yRole::Button, "Unlock").expect("click Unlock");
+        step_until_idle(&mut app, &state);
+
+        assert!(app.is_closed());
+        assert_eq!(backend.calls(), vec!["unlock_recovery_key"]);
+        assert_eq!(backend.captured_secrets(), vec!["SIGIL-ABCD-EFGH"]);
+    }
+
+    #[test]
+    fn headless_app_desync_transitions_renders_badge_and_completes_recovery() {
+        let backend = MockBackend::with_password_result(Err(BackendError::Desynced));
+        let (mut app, state) = start_headless_prompter(backend.clone(), PromptMode::UnlockPassword);
+
+        app.type_into_role(A11yRole::TextField, "old-pass")
+            .expect("type old password");
+        app.click(A11yRole::Button, "Unlock").expect("click Unlock");
+        step_until_idle(&mut app, &state);
+
+        assert!(!app.is_closed());
+        assert_eq!(state.borrow().mode, PromptMode::RecoverDesync);
+        app.find(A11yRole::Label, "Desynced")
+            .expect("native Desynced badge must appear in accessibility tree");
+        app.find(A11yRole::Button, "Recover & Unlock")
+            .expect("recovery submit button must appear");
+
+        // Populate both fields and submit recovery.
+        let fields: Vec<_> = app
+            .accessibility_nodes()
+            .into_iter()
+            .filter(|n| n.role == A11yRole::TextField)
+            .collect();
+        assert_eq!(
+            fields.len(),
+            2,
+            "desync recovery must render two secret fields"
+        );
+
+        let (x0, y0) = (
+            fields[0].bounds.x + fields[0].bounds.w * 0.5,
+            fields[0].bounds.y + fields[0].bounds.h * 0.5,
+        );
+        app.click_at(x0, y0).expect("focus previous secret field");
+        app.type_text("old-pass").expect("type previous secret");
+
+        let (x1, y1) = (
+            fields[1].bounds.x + fields[1].bounds.w * 0.5,
+            fields[1].bounds.y + fields[1].bounds.h * 0.5,
+        );
+        app.click_at(x1, y1).expect("focus new password field");
+        app.type_text("new-system-pass")
+            .expect("type new system password");
+
+        app.click(A11yRole::Button, "Recover & Unlock")
+            .expect("click Recover & Unlock");
+        step_until_idle(&mut app, &state);
+
+        assert!(app.is_closed());
+        assert_eq!(backend.calls(), vec!["unlock_password", "recover_and_sync"]);
+        assert_eq!(
+            backend.captured_secrets(),
+            vec!["old-pass", "old-pass", "new-system-pass"]
+        );
+    }
+
+    #[test]
+    fn headless_app_respects_frame_reduced_motion_flag() {
+        let backend = MockBackend::with_password_result(Err(BackendError::IncorrectCredentials));
+        let (mut app, state) =
+            start_headless_prompter_with_motion(backend, PromptMode::UnlockPassword, true);
+
+        app.type_into_role(A11yRole::TextField, "wrong")
+            .expect("type wrong password");
+        app.click(A11yRole::Button, "Unlock").expect("click Unlock");
+        step_until_idle(&mut app, &state);
+
+        assert_eq!(state.borrow().failed_attempts, 1);
+        assert_eq!(
+            state.borrow().shake_offset_px(),
+            0.0,
+            "Frame::reduced_motion() must snap shake spring to zero"
+        );
     }
 }

@@ -89,15 +89,21 @@ Upon accepting a connection, `NativeIpcServer` queries
 
 When the vault is locked at request time:
 1. If interactive unlock is enabled (the production `sigil` daemon default) and
-   a graphical display (`WAYLAND_DISPLAY` or `DISPLAY`) plus `sigil-prompter`
-   are available, `NativeIpcServer` spawns at most one `sigil-prompter` child
-   at a time (single-flight deduplication across concurrent callers) with
-   `SIGIL_SOCKET_PATH` bound to its active socket.
+   a graphical display (`WAYLAND_DISPLAY`, `DISPLAY`, or a live
+   `$XDG_RUNTIME_DIR/wayland-*` compositor socket discovered per ADR-0011) plus
+   `sigil-prompter` are available, the daemon's shared `PrompterCoordinator`
+   spawns at most one `sigil-prompter` child at a time (single-flight
+   deduplication across concurrent Native IPC and D-Bus Secret Service callers)
+   with `SIGIL_SOCKET_PATH` bound to its active socket.
 2. If the user unlocks the vault, all waiting callers immediately receive
    `STATUS_SECRET (0x01)` with their derived 32-byte keys.
-3. If the user dismisses the prompt or the prompt times out (`120s`), waiting
-   callers receive `STATUS_CANCELLED (0x05)`.
-4. If the session is headless (no display), `sigil-prompter` is absent, or
+3. If the user dismisses the prompt (`exit 0`) or the prompt times out (`120s`),
+   waiting callers receive `STATUS_CANCELLED (0x05)`.
+4. If `sigil-prompter` exits abnormally (non-zero status or signal) without
+   unlocking, waiting callers receive `STATUS_ERROR (0x07)` and a 5-second crash
+   cooldown (`PROMPTER_CRASH_COOLDOWN`) prevents fork/log storms across both
+   Native IPC and D-Bus.
+5. If the session is headless (no display), `sigil-prompter` is absent, or
    interactive unlock is disabled, the server fails closed immediately with
    `STATUS_DESYNCED (0x04)` (when desynchronized) or `STATUS_LOCKED (0x03)`.
 
@@ -113,7 +119,7 @@ When the vault is locked at request time:
 | `0x03` | `Locked` | empty | Vault is sealed and could not be interactively unlocked |
 | `0x04` | `Desynced` | empty | Vault credentials desynchronized (`sigil recover` required) |
 | `0x05` | `Cancelled` | empty | User dismissed the unlock prompt or prompt timed out |
-| `0x06` | `AccessDenied` | `TLV(message)` | Caller UID rejected by `SO_PEERCRED` |
+| `0x06` | `AccessDenied` | `TLV(message)` | Caller rejected by `SO_PEERCRED` UID check or `PortalPeerPolicy` executable check |
 | `0x07` | `Error` | `TLV(message)` | Internal daemon error or invalid request |
 
 ---

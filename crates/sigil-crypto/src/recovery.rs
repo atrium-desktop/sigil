@@ -1,6 +1,7 @@
 use crate::error::{CryptoError, Result};
 use rand::rngs::OsRng;
 use rand::RngCore;
+use sigil_types::SecretString;
 use zeroize::Zeroize;
 
 const CROCKFORD_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -9,8 +10,9 @@ pub const RECOVERY_KEY_ENTROPY_BYTES: usize = 20; // 160 bits of CSPRNG entropy
 pub const RECOVERY_KEY_RAW_CHARS: usize = 32;
 
 /// Generates a new 160-bit cryptographically secure emergency recovery key.
-/// Returns the formatted key string: `SIGIL-RKEY-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`.
-pub fn generate_recovery_key() -> String {
+/// Returns the formatted key string: `SIGIL-RKEY-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`,
+/// wrapped in [`SecretString`] for deterministic zeroization on drop.
+pub fn generate_recovery_key() -> SecretString {
     let mut entropy = [0u8; RECOVERY_KEY_ENTROPY_BYTES];
     OsRng.fill_bytes(&mut entropy);
     let key = encode_crockford_160(&entropy);
@@ -19,7 +21,7 @@ pub fn generate_recovery_key() -> String {
 }
 
 /// Encodes 20 bytes into 32 Crockford Base32 characters grouped into 8 chunks of 4.
-fn encode_crockford_160(bytes: &[u8; 20]) -> String {
+fn encode_crockford_160(bytes: &[u8; 20]) -> SecretString {
     let mut chars = Vec::with_capacity(32);
 
     let (chunks, _) = bytes.as_chunks::<5>();
@@ -49,7 +51,8 @@ fn encode_crockford_160(bytes: &[u8; 20]) -> String {
         formatted.push(*c);
     }
 
-    formatted
+    chars.zeroize();
+    SecretString::new(formatted)
 }
 
 /// Normalizes and validates a user-entered recovery key:
@@ -59,8 +62,9 @@ fn encode_crockford_160(bytes: &[u8; 20]) -> String {
 /// - Auto-corrects typo-prone characters (I/L -> 1, O -> 0)
 /// - Validates Crockford Base32 alphabet and exact length
 ///
-/// Returns the canonical formatted string: `SIGIL-RKEY-XXXX-XXXX-...`.
-pub fn normalize_recovery_key(input: &str) -> Result<String> {
+/// Returns the canonical formatted string: `SIGIL-RKEY-XXXX-XXXX-...`,
+/// wrapped in [`SecretString`] for deterministic zeroization on drop.
+pub fn normalize_recovery_key(input: &str) -> Result<SecretString> {
     let trimmed = input.trim();
     let body_start = if let Some(rest) = trimmed
         .strip_prefix("SIGIL-RKEY-")
@@ -90,7 +94,8 @@ pub fn normalize_recovery_key(input: &str) -> Result<String> {
             other => other,
         };
 
-        if !CROCKFORD_ALPHABET.contains(&(mapped as u8)) {
+        if !mapped.is_ascii() || !CROCKFORD_ALPHABET.contains(&(mapped as u8)) {
+            clean_chars.zeroize();
             return Err(CryptoError::CryptoFailure(format!(
                 "Invalid character '{c}' in recovery key"
             )));
@@ -99,9 +104,10 @@ pub fn normalize_recovery_key(input: &str) -> Result<String> {
     }
 
     if clean_chars.len() != RECOVERY_KEY_RAW_CHARS {
+        let got = clean_chars.len();
+        clean_chars.zeroize();
         return Err(CryptoError::CryptoFailure(format!(
-            "Recovery key must contain exactly {RECOVERY_KEY_RAW_CHARS} characters (got {})",
-            clean_chars.len()
+            "Recovery key must contain exactly {RECOVERY_KEY_RAW_CHARS} characters (got {got})"
         )));
     }
 
@@ -114,7 +120,8 @@ pub fn normalize_recovery_key(input: &str) -> Result<String> {
         canonical.push(*c);
     }
 
-    Ok(canonical)
+    clean_chars.zeroize();
+    Ok(SecretString::new(canonical))
 }
 
 #[cfg(test)]
@@ -155,5 +162,10 @@ mod tests {
         assert!(
             normalize_recovery_key("SIGIL-RKEY-0123-4567-89AB-CDEF-GHJK-MNPQ-RSTV-WXYU").is_err()
         );
+        // Non-ASCII char whose low byte collides with '0' (U+0430 Cyrillic 'а') must be rejected
+        assert!(normalize_recovery_key(
+            "SIGIL-RKEY-\u{0430}123-4567-89AB-CDEF-GHJK-MNPQ-RSTV-WXYZ"
+        )
+        .is_err());
     }
 }

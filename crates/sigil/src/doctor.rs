@@ -1,4 +1,4 @@
-use sigil_client::SigilSyncClient;
+use sigil_client::SigilClient;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ pub async fn run_diagnostics(data_dir: &Path, socket_path: &Path) -> Vec<CheckRe
     let mut results = Vec::new();
 
     // 1. Native IPC Socket & Daemon Liveness
-    results.push(check_native_ipc(socket_path));
+    results.push(check_native_ipc(socket_path).await);
 
     // 2. Storage Directory & Envelope Manifest
     results.push(check_vault_storage(data_dir));
@@ -44,7 +44,7 @@ pub async fn run_diagnostics(data_dir: &Path, socket_path: &Path) -> Vec<CheckRe
     results
 }
 
-fn check_native_ipc(socket_path: &Path) -> CheckResult {
+async fn check_native_ipc(socket_path: &Path) -> CheckResult {
     if !socket_path.exists() {
         return CheckResult {
             name: "Native IPC Socket",
@@ -72,11 +72,12 @@ fn check_native_ipc(socket_path: &Path) -> CheckResult {
         }
     }
 
-    let client = SigilSyncClient::new(socket_path);
-    match client.ping() {
+    let client = SigilClient::new(socket_path);
+    match client.ping().await {
         Ok(_) => {
             let lock_state = client
                 .get_lock_status()
+                .await
                 .map(|s| format!("{s:?}"))
                 .unwrap_or_else(|_| "Unknown".into());
             CheckResult {
@@ -134,23 +135,24 @@ fn check_vault_storage(data_dir: &Path) -> CheckResult {
     let slots_dir = data_dir.join("vault.slots");
 
     if meta_path.exists() && slots_dir.exists() {
-        let mut active_slots = Vec::new();
-        let mut desync_detected = false;
-        if let Ok(content) = fs::read(&meta_path) {
-            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&content) {
-                if let Some(arr) = v.get("active_slots").and_then(|a| a.as_array()) {
-                    for slot in arr {
-                        if let Some(n) = slot.as_u64() {
-                            active_slots.push(n);
-                        }
-                    }
-                }
-                desync_detected = v
-                    .get("desync_detected")
-                    .and_then(|d| d.as_bool())
-                    .unwrap_or(false);
+        let store = sigil_vault::FileVaultStore::new(data_dir.to_path_buf());
+        let (active_slots, desync_detected) = match store.read_meta() {
+            Ok(meta) => (meta.active_slots, meta.desync_detected),
+            Err(e) => {
+                return CheckResult {
+                    name: "Vault Storage",
+                    status: CheckStatus::Fail,
+                    message: format!(
+                        "Failed to read vault metadata at {}: {e}",
+                        meta_path.display()
+                    ),
+                    remediation: Some(
+                        "Check file permissions or restore vault.meta from a verified backup."
+                            .into(),
+                    ),
+                };
             }
-        }
+        };
 
         if desync_detected {
             return CheckResult {
@@ -215,7 +217,9 @@ async fn check_dbus_secrets() -> CheckResult {
     };
 
     match dbus_proxy
-        .get_name_owner("org.freedesktop.secrets".try_into().unwrap())
+        .get_name_owner(
+            zbus::names::WellKnownName::from_static_str_unchecked("org.freedesktop.secrets").into(),
+        )
         .await
     {
         Ok(owner) => {
@@ -269,8 +273,10 @@ async fn check_dbus_secrets() -> CheckResult {
 }
 
 fn check_display_environment() -> CheckResult {
-    let wayland = std::env::var("WAYLAND_DISPLAY").ok();
-    let x11 = std::env::var("DISPLAY").ok();
+    let wayland = std::env::var("WAYLAND_DISPLAY")
+        .ok()
+        .filter(|v| !v.is_empty());
+    let x11 = std::env::var("DISPLAY").ok().filter(|v| !v.is_empty());
 
     if let Some(w) = wayland {
         CheckResult {
@@ -286,12 +292,22 @@ fn check_display_environment() -> CheckResult {
             message: format!("X11 active ({x})"),
             remediation: None,
         }
+    } else if let Some(sock) = sigil_ipc_server::discover_live_wayland_socket() {
+        CheckResult {
+            name: "Display Environment",
+            status: CheckStatus::Pass,
+            message: format!(
+                "Wayland socket discovered in XDG_RUNTIME_DIR ({})",
+                sock.to_string_lossy()
+            ),
+            remediation: None,
+        }
     } else {
         CheckResult {
             name: "Display Environment",
             status: CheckStatus::Warn,
             message:
-                "No graphical display detected (WAYLAND_DISPLAY and DISPLAY unset). TTY/SSH mode."
+                "No graphical display detected (WAYLAND_DISPLAY and DISPLAY unset, no live Wayland socket). TTY/SSH mode."
                     .into(),
             remediation: Some(
                 "In headless/SSH environments, unlock credentials using: sigil unlock".into(),
@@ -301,7 +317,7 @@ fn check_display_environment() -> CheckResult {
 }
 
 fn check_prompter_executable() -> CheckResult {
-    match sigil_dbus_secrets::resolve_prompter_bin() {
+    match sigil_ipc_server::resolve_prompter_bin() {
         Some(bin) => CheckResult {
             name: "GUI Prompter Binary",
             status: CheckStatus::Pass,
@@ -369,9 +385,15 @@ fn check_process_hardening() -> CheckResult {
     } else {
         CheckResult {
             name: "Process Hardening",
-            status: CheckStatus::Pass,
-            message: "Process hardening applies automatically when sigil daemon starts".into(),
-            remediation: None,
+            status: CheckStatus::Warn,
+            message: format!(
+                "Process hardening incomplete (PR_GET_DUMPABLE={dumpable}, RLIMIT_CORE={})",
+                rlim.rlim_cur
+            ),
+            remediation: Some(
+                "Verify kernel/container permissions allow PR_SET_DUMPABLE=0 and RLIMIT_CORE=0"
+                    .into(),
+            ),
         }
     }
 }
@@ -428,6 +450,22 @@ mod tests {
         assert_eq!(res.status, CheckStatus::Warn);
         assert!(res.message.contains("too open"));
         assert!(res.remediation.unwrap().starts_with("chmod 0700"));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_check_vault_storage_fails_on_corrupt_meta() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("sigil_doc_corrupt_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(temp_dir.join("vault.slots")).unwrap();
+        fs::set_permissions(&temp_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(temp_dir.join("vault.meta"), "{not-valid-json").unwrap();
+
+        let res = check_vault_storage(&temp_dir);
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.message.contains("Failed to read vault metadata"));
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

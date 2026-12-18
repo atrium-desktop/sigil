@@ -21,10 +21,26 @@ impl Collection {
         &self,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> zbus::fdo::Result<ObjectPath<'_>> {
+        let item_ids: Vec<String> = self
+            .service
+            .get_collection(&self.id)
+            .await
+            .map(|c| c.items.into_keys().collect())
+            .unwrap_or_default();
+
         self.service
             .delete_collection(&self.id)
             .await
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+
+        for item_id in item_ids {
+            if let Ok(item_path) = OwnedObjectPath::try_from(format!(
+                "/org/freedesktop/secrets/collection/{}/{item_id}",
+                self.id
+            )) {
+                let _ = conn.object_server().remove::<Item, _>(&item_path).await;
+            }
+        }
 
         if let Ok(col_path) =
             OwnedObjectPath::try_from(format!("/org/freedesktop/secrets/collection/{}", self.id))
@@ -35,7 +51,7 @@ impl Collection {
                 .await;
         }
 
-        Ok(ObjectPath::from_static_str("/").unwrap())
+        Ok(ObjectPath::from_static_str_unchecked("/"))
     }
 
     async fn search_items(
@@ -97,10 +113,12 @@ impl Collection {
             }
         }
 
-        let sessions = self.sessions.read().await;
-        let session = sessions.get(&secret.session).ok_or_else(|| {
-            crate::error::SecretServiceError::InvalidArgs("Session not found".into())
-        })?;
+        let session = {
+            let sessions = self.sessions.read().await;
+            sessions.get(&secret.session).cloned().ok_or_else(|| {
+                crate::error::SecretServiceError::InvalidArgs("Session not found".into())
+            })?
+        };
         session
             .verify_owner(header.sender().map(|s| s.as_str()))
             .map_err(crate::error::SecretServiceError::Failed)?;
@@ -164,7 +182,7 @@ impl Collection {
 
         let _ = conn.object_server().at(&item_path, item_obj).await;
 
-        let prompt_path = OwnedObjectPath::try_from("/").unwrap();
+        let prompt_path = OwnedObjectPath::from(ObjectPath::from_static_str_unchecked("/"));
         Ok((item_path, prompt_path))
     }
 

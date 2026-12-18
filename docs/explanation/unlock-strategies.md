@@ -18,8 +18,8 @@ Users interact with exactly one credential: their **system login passphrase**. T
        ┌──────────────────────────────────┼──────────────────────────────────┐
        ▼                                  ▼                                  ▼
 [1. First Login Provisioning]    [2. Daily Unlock & Wakeup]      [3. Away-from-Desk Protection]
-New machine or user created      Display manager / lock screen   Screen locked / user switched
-pam_sigil detects empty vault    pam_sigil passes token via IPC  logind sends Lock / Active=false
+New machine or user created      Display manager / lock screen   Screen locked / system sleep
+pam_sigil detects empty vault    pam_sigil passes token via IPC  logind sends Lock / LockedHint / PrepareForSleep
 sigil auto-initializes Slot 0    sigil restores VolumeKey in RAM sigil immediately zeroes memory
 【Zero Config / Zero Popups】    【Transparent / Sub-second】    【Zero-Trace / Defense in Depth】
                                           ▲
@@ -52,10 +52,10 @@ When a user logs into a freshly installed desktop (or a newly created user accou
 
 ### 3. Away-from-Desk Protection (Logind-Bound Zeroization)
 When the user steps away from their workstation:
-- Locking the screen broadcasts `org.freedesktop.login1.Session.Lock`.
-- Switching users or virtual terminals changes the session `Active` property to `false`.
+- Locking the screen broadcasts `org.freedesktop.login1.Session.Lock` or sets `Session.LockedHint` to `true`.
+- Suspending the machine broadcasts `org.freedesktop.login1.Manager.PrepareForSleep(true)`.
 - `sigil` intercepts these events and immediately triggers cryptographic zeroization (`zeroize::Zeroize`) on the `VolumeKey` and all decrypted in-memory items.
-- **Result**: Physical memory holds zero key material while the machine is locked, neutralizing cold-boot attacks and unauthorized local scripts.
+- **Result**: Physical memory holds zero key material while the machine is locked or suspended, neutralizing cold-boot attacks and unauthorized local scripts. (VT switches without locking do not evict keys because returning to a graphical VT does not invoke PAM.)
 
 ### 4. Password Rotation & Self-Healing
 
@@ -68,11 +68,10 @@ When the user updates their password via `passwd` or the desktop settings:
 
 #### B. Administrator Reset & Out-of-Band Self-Healing
 If an administrator changes the user's password (`sudo passwd <user>`), the old password is unknown to PAM:
-1. `pam_sigil.so` flags `desync_detected: true` in `vault.meta`.
-2. On next login, the vault enters `LockState::Desynced`.
-3. When an application requests a secret, `sigil-prompter` displays an integrated recovery dialog:
-   > *"Your system password was changed by an administrator. Please enter your previous password or Emergency Recovery Key to re-synchronize your credentials."*
-4. Providing the previous secret verifies the slot, updates Slot 0 with the current session password, and restores full transparency.
+1. `pam_sigil.so` observes an empty `old_authtok` during `chauthtok` and skips Slot 0 rotation.
+2. On next login, PAM unlock against Slot 0 fails; when the vault is flagged `desync_detected: true` in `vault.meta`, it enters `LockState::Desynced` (or remains `Locked` until recovery).
+3. When an application requests a secret, `sigil-prompter` displays a recovery mode (or the user runs `sigil recover`) to supply the previous password or Slot 1 Emergency Recovery Key.
+4. Providing the recovery secret verifies the slot, re-seals Slot 0 with the current session password, clears `desync_detected`, and restores full transparency.
 
 ---
 
@@ -85,4 +84,4 @@ When authentication occurs without an alphanumeric password (e.g. fingerprint vi
 | Scenario | Vault Behavior |
 | :--- | :--- |
 | **No TPM2 / Pure Software** | The vault remains `Locked` upon login. The first time an application requests a credential, `sigil-prompter` requests the user's system password once to unlock Slot 0 for the session. |
-| **With TPM2 Enclave (Hardware Bound)** | The `VolumeKey` is sealed to Slot 2 (`slot-2.tpm2`) with a TPM2 policy asserting PCR state and user biometric presence. Fingerprint verification satisfies the hardware policy and unseals the `VolumeKey` directly. |
+| **With TPM2 Enclave *(Planned)*** | Future Slot 2 (`slot-2.tpm2`) support will seal the `VolumeKey` to a TPM2 PCR/user-presence policy so biometric verification can unseal the vault directly. |

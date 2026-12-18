@@ -55,7 +55,7 @@ When prompted:
 1. If the vault is uninitialized, enter your initial master passphrase.
 2. Enter the secret value (e.g. `s3cr3t-p@ssw0rd`).
 
-Sigil automatically creates the envelope multi-slot vault (`~/.local/share/sigil/vault.meta` and `vault.slots/slot_0.slot`), encrypts your secret with XChaCha20-Poly1305, and commits it safely to disk.
+Sigil automatically creates the envelope multi-slot vault (`~/.local/share/sigil/vault.meta`, `vault.slots/slot-0.kdf`, and `vault.slots/slot-0.enc`), encrypts your secret with XChaCha20-Poly1305, and commits it safely to disk.
 
 ---
 

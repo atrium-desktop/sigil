@@ -41,7 +41,7 @@ According to the specification, `GetSecret` returns exactly ONE `OUT` parameter 
 
 The `Secret` type in the spec is a struct with the signature `(oayays)`:
 1.  `ObjectPath`: The session path.
-2.  `Array of Byte`: DH Parameters (typically empty for AES).
+2.  `Array of Byte`: Encryption parameters — the 16-byte AES-128-CBC IV for `dh-ietf1024-sha256-aes128-cbc-pkcs7` sessions (empty for `plain` sessions).
 3.  `Array of Byte`: The ciphertext of the secret payload.
 4.  `String`: The content type (e.g., `text/plain`).
 

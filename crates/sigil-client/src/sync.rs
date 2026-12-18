@@ -62,34 +62,20 @@ impl SigilSyncClient {
         Ok(stream)
     }
 
+    fn roundtrip(&self, req: &IpcRequest, read_timeout: Duration) -> Result<IpcResponse> {
+        let mut stream = self.open_stream(read_timeout)?;
+        write_request_sync(&mut stream, req)?;
+        read_response_sync(&mut stream).map_err(ClientError::from)
+    }
+
     /// Pings the sigil daemon.
     pub fn ping(&self) -> Result<()> {
-        let mut stream = self.open_stream(self.io_timeout)?;
-        write_request_sync(&mut stream, &IpcRequest::Ping)?;
-        match read_response_sync(&mut stream)? {
-            IpcResponse::Success => Ok(()),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        crate::expect_success(self.roundtrip(&IpcRequest::Ping, self.io_timeout)?)
     }
 
     /// Queries the current lock status of the credential service.
     pub fn get_lock_status(&self) -> Result<LockState> {
-        let mut stream = self.open_stream(self.io_timeout)?;
-        write_request_sync(&mut stream, &IpcRequest::GetLockStatus)?;
-        match read_response_sync(&mut stream)? {
-            IpcResponse::LockStatus(status) => Ok(status),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        crate::expect_lock_status(self.roundtrip(&IpcRequest::GetLockStatus, self.io_timeout)?)
     }
 
     /// Checks if the credential service is locked.
@@ -105,144 +91,58 @@ impl SigilSyncClient {
         subject: &str,
         purpose: &str,
     ) -> Result<SecretBytes> {
-        let mut stream = self.open_stream(self.secret_timeout)?;
         let req = IpcRequest::GetApplicationSecret {
             namespace: namespace.to_string(),
             subject: subject.to_string(),
             purpose: purpose.to_string(),
         };
-
-        write_request_sync(&mut stream, &req)?;
-        match read_response_sync(&mut stream)? {
-            IpcResponse::Secret(secret) => Ok(secret),
-            IpcResponse::Locked => Err(ClientError::Locked),
-            IpcResponse::Desynced => Err(ClientError::Desynced),
-            IpcResponse::Cancelled => Err(ClientError::Cancelled),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        crate::expect_secret(self.roundtrip(&req, self.secret_timeout)?)
     }
 
     /// Locks the credential service.
     pub fn lock(&self) -> Result<()> {
-        let mut stream = self.open_stream(self.io_timeout)?;
-        write_request_sync(&mut stream, &IpcRequest::Lock)?;
-        match read_response_sync(&mut stream)? {
-            IpcResponse::Success => Ok(()),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        crate::expect_success(self.roundtrip(&IpcRequest::Lock, self.io_timeout)?)
     }
 
     /// Unlocks the credential service with a password over secure native IPC.
     pub fn unlock_with_password(&self, password: &str) -> Result<()> {
-        let mut stream = self.open_stream(self.io_timeout)?;
-        write_request_sync(
-            &mut stream,
-            &IpcRequest::UnlockWithPassword {
-                password: SecretString::new(password),
-            },
-        )?;
-        match read_response_sync(&mut stream)? {
-            IpcResponse::Success => Ok(()),
-            IpcResponse::Desynced => Err(ClientError::Desynced),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        let req = IpcRequest::UnlockWithPassword {
+            password: SecretString::new(password),
+        };
+        crate::expect_success(self.roundtrip(&req, self.io_timeout)?)
     }
 
     /// Rotates the primary password slot (Slot 0) during password change.
     pub fn rotate_password(&self, old_password: &str, new_password: &str) -> Result<()> {
-        let mut stream = self.open_stream(self.io_timeout)?;
-        write_request_sync(
-            &mut stream,
-            &IpcRequest::RotateSlotPassword {
-                old_password: SecretString::new(old_password),
-                new_password: SecretString::new(new_password),
-            },
-        )?;
-        match read_response_sync(&mut stream)? {
-            IpcResponse::Success => Ok(()),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        let req = IpcRequest::RotateSlotPassword {
+            old_password: SecretString::new(old_password),
+            new_password: SecretString::new(new_password),
+        };
+        crate::expect_success(self.roundtrip(&req, self.io_timeout)?)
     }
 
     /// Recovers and re-synchronizes the vault using a recovery secret and the current session password.
     pub fn recover_and_sync(&self, recovery_secret: &str, new_system_password: &str) -> Result<()> {
-        let mut stream = self.open_stream(self.io_timeout)?;
-        write_request_sync(
-            &mut stream,
-            &IpcRequest::RecoverAndSyncWithCurrentPassword {
-                recovery_secret: SecretString::new(recovery_secret),
-                new_system_password: SecretString::new(new_system_password),
-            },
-        )?;
-        match read_response_sync(&mut stream)? {
-            IpcResponse::Success => Ok(()),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        let req = IpcRequest::RecoverAndSyncWithCurrentPassword {
+            recovery_secret: SecretString::new(recovery_secret),
+            new_system_password: SecretString::new(new_system_password),
+        };
+        crate::expect_success(self.roundtrip(&req, self.io_timeout)?)
     }
 
     /// Enrolls an emergency recovery key into Slot 1 while the vault is unlocked.
     pub fn enroll_recovery_key(&self, recovery_key: &str) -> Result<()> {
-        let mut stream = self.open_stream(self.io_timeout)?;
-        write_request_sync(
-            &mut stream,
-            &IpcRequest::EnrollRecoveryKey {
-                recovery_key: SecretString::new(recovery_key),
-            },
-        )?;
-        match read_response_sync(&mut stream)? {
-            IpcResponse::Success => Ok(()),
-            IpcResponse::Locked => Err(ClientError::Locked),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        let req = IpcRequest::EnrollRecoveryKey {
+            recovery_key: SecretString::new(recovery_key),
+        };
+        crate::expect_success(self.roundtrip(&req, self.io_timeout)?)
     }
 
     /// Unlocks the vault using the emergency recovery key from Slot 1.
     pub fn unlock_with_recovery_key(&self, recovery_key: &str) -> Result<()> {
-        let mut stream = self.open_stream(self.io_timeout)?;
-        write_request_sync(
-            &mut stream,
-            &IpcRequest::UnlockWithRecoveryKey {
-                recovery_key: SecretString::new(recovery_key),
-            },
-        )?;
-        match read_response_sync(&mut stream)? {
-            IpcResponse::Success => Ok(()),
-            IpcResponse::Error(e) => Err(ClientError::DaemonError(e)),
-            IpcResponse::AccessDenied(e) => Err(ClientError::AccessDenied(e)),
-            other => Err(ClientError::DaemonError(format!(
-                "Unexpected response: {:?}",
-                other
-            ))),
-        }
+        let req = IpcRequest::UnlockWithRecoveryKey {
+            recovery_key: SecretString::new(recovery_key),
+        };
+        crate::expect_success(self.roundtrip(&req, self.io_timeout)?)
     }
 }

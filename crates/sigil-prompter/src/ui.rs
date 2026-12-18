@@ -8,16 +8,15 @@ use optics_app::ui::{
     key, Align, AnnouncementPriority, Color, IconId, Insets, SegmentedControl, SegmentedItem,
     Shadow, Style,
 };
-use optics_app::{window, Frame, Input};
+use optics_app::{window, Application, Frame, Input};
 
 /// Build one complete frame of the prompter UI.
 pub fn build(state: &mut PrompterState, frame: &mut Frame<'_>, input: &Input) {
-    // SAFETY: `frame.as_raw()` is a live `optics_ui*` for this frame.
-    let reduced_motion = unsafe { sys::optics_ui_reduced_motion(frame.as_raw()) };
+    let reduced_motion = frame.reduced_motion();
     let needs_anim = state.tick(input.dt(), reduced_motion);
 
     if state.should_close {
-        window::window_close();
+        Application::quit();
         return;
     }
 
@@ -31,7 +30,7 @@ pub fn build(state: &mut PrompterState, frame: &mut Frame<'_>, input: &Input) {
     for ev in input.pressed_keys() {
         if ev.key == key::ESCAPE {
             state.should_close = true;
-            window::window_close();
+            Application::quit();
             return;
         }
         if ev.key == key::RETURN {
@@ -113,7 +112,7 @@ pub fn build(state: &mut PrompterState, frame: &mut Frame<'_>, input: &Input) {
 
     if trigger_cancel {
         state.should_close = true;
-        window::window_close();
+        Application::quit();
         return;
     }
 
@@ -170,7 +169,7 @@ fn build_header(state: &PrompterState, content_width: f32, frame: &mut Frame<'_>
             .height(40.0)
             .bg(badge_tint.with_alpha(28))
             .border(badge_tint.with_alpha(76))
-            .border_width(1.0)
+            .border_width(theme.border_width())
             .corner_radii(11.0)
             .corner_curvature(1.0)
             .align(Align::Center)
@@ -189,22 +188,7 @@ fn build_header(state: &PrompterState, content_width: f32, frame: &mut Frame<'_>
                 frame.text(title).size(16.0).weight(650.0).show();
 
                 if is_recovery {
-                    frame
-                        .row()
-                        .padding_xy(8.0, 2.0)
-                        .bg(theme.warning().with_alpha(28))
-                        .border(theme.warning().with_alpha(96))
-                        .border_width(1.0)
-                        .corner_radii(999.0)
-                        .items_center()
-                        .show(|frame| {
-                            frame
-                                .text("Desynced")
-                                .size(11.0)
-                                .weight(600.0)
-                                .color(theme.warning())
-                                .show();
-                        });
+                    frame.badge("Desynced", theme.warning().raw(), true);
                 }
             });
 
@@ -237,6 +221,7 @@ fn build_mode_switcher(state: &mut PrompterState, frame: &mut Frame<'_>) {
             PromptMode::UnlockPassword
         };
         state.set_mode(next);
+        window::request_animation_frame();
     }
 }
 
@@ -276,6 +261,7 @@ fn build_form_card(
     };
 
     let card_shadow = Shadow::new(0.0, 2.0, 12.0, 0.0, Color::rgba(0, 0, 0, 28));
+    let card_border_w = if has_error { 1.0 } else { theme.border_width() };
 
     frame
         .column()
@@ -287,7 +273,7 @@ fn build_form_card(
         } else {
             theme.border()
         })
-        .border_width(1.0)
+        .border_width(card_border_w)
         .corner_radii(12.0)
         .corner_curvature(1.0)
         .shadow(card_shadow)
@@ -334,6 +320,7 @@ fn build_form_card(
                             && state.new_password.as_str().is_empty()
                         {
                             state.focus_request = Some(FIELD_NEW_PASSWORD);
+                            window::request_animation_frame();
                         } else {
                             *trigger_submit = true;
                         }
@@ -398,7 +385,7 @@ fn build_form_card(
                         .color(theme.fg().with_alpha(160))
                         .flex(1.0)
                         .show();
-                    frame.progress(state.busy_progress(), 130.0, 5.0);
+                    frame.progress(state.busy_progress(), 130.0, 6.0);
                 });
             }
         });
@@ -420,6 +407,7 @@ fn build_secret_row(
     row_height: f32,
 ) -> optics_app::ui::Response {
     let theme = frame.theme();
+    let radius = theme.corner_radius();
     let (_, resp) = frame.row().gap(8.0).items_center().show(|frame| {
         let mut field = frame
             .field(id, buf)
@@ -427,7 +415,7 @@ fn build_secret_row(
             .password(!*reveal)
             .readonly(busy)
             .submit_on_enter(true)
-            .radius(8.0)
+            .radius(radius)
             .flex(1.0)
             .height(row_height);
 
@@ -438,7 +426,7 @@ fn build_secret_row(
         if error_highlight {
             field = field.style(
                 Style::new()
-                    .with_corner_radius(8.0)
+                    .with_corner_radius(radius)
                     .with_border(theme.error()),
             );
         }
@@ -502,7 +490,7 @@ fn build_banner(
         .gap(10.0)
         .bg(accent.with_alpha(bg_alpha))
         .border(accent.with_alpha(border_alpha))
-        .border_width(1.0)
+        .border_width(theme.border_width())
         .corner_radii(10.0)
         .corner_curvature(1.0)
         .items_center()
@@ -544,6 +532,7 @@ fn build_footer(
                 .clicked
             {
                 state.set_mode(PromptMode::UnlockPassword);
+                window::request_animation_frame();
             }
         } else {
             frame

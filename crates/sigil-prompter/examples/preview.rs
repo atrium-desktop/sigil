@@ -185,6 +185,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             window::window_set_min_size(bounds.min.0, bounds.min.1);
             window::window_set_max_size(bounds.max.0, bounds.max.1);
             let mut ui_ctx = host.ui();
+            #[cfg(debug_assertions)]
+            ui_ctx.set_panic_on_duplicate_id(true);
             if force_light {
                 ui_ctx.set_theme(Theme::light());
             }
@@ -203,7 +205,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(limit) = auto_close {
                 rendered_frames = rendered_frames.saturating_add(1);
                 if rendered_frames >= limit {
-                    window::window_close();
+                    Application::quit();
                 } else {
                     window::request_animation_frame();
                 }

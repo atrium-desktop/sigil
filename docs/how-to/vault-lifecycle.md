@@ -34,7 +34,8 @@ In a standard desktop environment, **no manual CLI initialization is required**:
 ### Headless / Container Provisioning
 For headless server environments where PAM is not configured, provision or unlock the vault by injecting `SIGIL_PASSWORD` via systemd:
 ```ini
-# ~/.config/systemd/user/sigil.service [Service]
+# ~/.config/systemd/user/sigil.service.d/override.conf
+[Service]
 Environment="SIGIL_PASSWORD=your_device_passphrase"
 ```
 The daemon provisions Slot 0 on startup and immediately wipes the password from memory.
@@ -43,9 +44,10 @@ The daemon provisions Slot 0 on startup and immediately wipes the password from 
 
 ## 3. Emergency Recovery and Disaster Preparedness
 
-Under the envelope multi-slot model, you can maintain backup resilience in two complementary ways:
-1. **Encrypted Archive Backup**: Safely backup `~/.local/share/sigil/`. Because all bulk data is encrypted by the `VolumeKey` and the `VolumeKey` is sealed with Argon2id, the archive is safe for off-site cold storage.
-2. **Self-Healing Recovery**: If an administrator changes your system password without your old password, `sigil-prompter` will prompt you for your previous password on next secret access and automatically re-seal Slot 0 with your current session password.
+Under the envelope multi-slot model, you can maintain backup resilience in three complementary ways:
+1. **Emergency Recovery Key (Slot 1)**: Enroll a 160-bit Crockford Base32 paper key while unlocked (`sigil recovery-key generate`) and verify it anytime (`sigil recovery-key verify`).
+2. **Portable Encrypted Backup Archive**: Export or restore an authenticated Argon2id + XChaCha20-Poly1305 archive via `sigil --password-file <FILE> export-vault --output <PATH>` and `sigil --password-file <FILE> import-vault --input <PATH>` (or archive `~/.local/share/sigil/` directly).
+3. **Self-Healing Recovery**: If an administrator changes your system password without your old password, `sigil-prompter` (or `sigil recover`) lets you supply your previous password or Slot 1 Recovery Key to re-seal Slot 0 with your current session password.
 
 ---
 
@@ -85,7 +87,7 @@ systemctl --user stop sigil.service sigil.socket
 mkdir -p ~/.local/share/sigil
 tar -xzvf sigil-vault-backup-YYYY-MM-DD.tar.gz -C ~/.local/share/sigil
 chmod 700 ~/.local/share/sigil ~/.local/share/sigil/vault.slots
-chmod 600 ~/.local/share/sigil/* ~/.local/share/sigil/vault.slots/*
+chmod 600 ~/.local/share/sigil/vault.meta ~/.local/share/sigil/vault.data ~/.local/share/sigil/vault.slots/*
 systemctl --user start sigil.socket
 ```
 On your next login or screen unlock, PAM will immediately resume transparent unlocking.

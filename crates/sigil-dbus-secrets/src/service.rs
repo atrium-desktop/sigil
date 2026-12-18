@@ -1,21 +1,33 @@
 use crate::collection::Collection;
 use crate::crypto::DhSession;
 use crate::item::{Item, SecretStruct};
+use crate::prompt::PromptMap;
 use crate::session::{Session, SessionAlgorithm};
 use rand::rngs::OsRng;
 use rand::RngCore;
-use sigil_vault::SigilService;
+use sigil_vault::{NoopUnlockCoordinator, SigilService, UnlockCoordinator};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::info;
 use zbus::interface;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+
+fn root_path() -> OwnedObjectPath {
+    OwnedObjectPath::from(ObjectPath::from_static_str_unchecked("/"))
+}
+
+fn default_collection_path() -> OwnedObjectPath {
+    OwnedObjectPath::from(ObjectPath::from_static_str_unchecked(
+        "/org/freedesktop/secrets/collection/login",
+    ))
+}
 
 pub struct SecretServiceDbus {
     pub service: SigilService,
     pub sessions: Arc<RwLock<HashMap<OwnedObjectPath, Arc<Session>>>>,
-    pub socket_path: Option<std::path::PathBuf>,
+    pub prompts: PromptMap,
+    pub coordinator: Arc<dyn UnlockCoordinator>,
 }
 
 impl SecretServiceDbus {
@@ -23,12 +35,13 @@ impl SecretServiceDbus {
         Self {
             service,
             sessions: Arc::new(RwLock::new(HashMap::new())),
-            socket_path: None,
+            prompts: Arc::new(RwLock::new(HashMap::new())),
+            coordinator: Arc::new(NoopUnlockCoordinator),
         }
     }
 
-    pub fn with_socket_path(mut self, socket_path: std::path::PathBuf) -> Self {
-        self.socket_path = Some(socket_path);
+    pub fn with_prompter_coordinator(mut self, coordinator: Arc<dyn UnlockCoordinator>) -> Self {
+        self.coordinator = coordinator;
         self
     }
 }
@@ -125,10 +138,12 @@ impl SecretServiceDbus {
         alias: &str,
     ) -> zbus::fdo::Result<(OwnedObjectPath, OwnedObjectPath)> {
         if alias == "default" {
-            let col_path =
-                OwnedObjectPath::try_from("/org/freedesktop/secrets/collection/login").unwrap();
-            let prompt_path = OwnedObjectPath::try_from("/").unwrap();
-            return Ok((col_path, prompt_path));
+            return Ok((default_collection_path(), root_path()));
+        }
+        if !alias.is_empty() {
+            return Err(zbus::fdo::Error::NotSupported(
+                "Custom Secret Service aliases are not supported".into(),
+            ));
         }
 
         let label = properties
@@ -156,18 +171,9 @@ impl SecretServiceDbus {
             sessions: self.sessions.clone(),
         };
 
-        let _ = conn.object_server().at(&col_path, col_obj.clone()).await;
+        let _ = conn.object_server().at(&col_path, col_obj).await;
 
-        if !alias.is_empty() {
-            if let Ok(alias_path) =
-                OwnedObjectPath::try_from(format!("/org/freedesktop/secrets/aliases/{alias}"))
-            {
-                let _ = conn.object_server().at(&alias_path, col_obj).await;
-            }
-        }
-
-        let prompt_path = OwnedObjectPath::try_from("/").unwrap();
-        Ok((col_path, prompt_path))
+        Ok((col_path, root_path()))
     }
 
     async fn search_items(
@@ -206,21 +212,23 @@ impl SecretServiceDbus {
     async fn unlock(
         &self,
         #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
         objects: Vec<OwnedObjectPath>,
     ) -> zbus::fdo::Result<(Vec<OwnedObjectPath>, OwnedObjectPath)> {
         let is_locked = self.service.is_locked().await;
         if !is_locked {
             sync_dbus_objects(conn, &self.service, &self.sessions).await;
-            let prompt_path = OwnedObjectPath::try_from("/").unwrap();
-            return Ok((objects, prompt_path));
+            return Ok((objects, root_path()));
         }
 
         let prompt_path = crate::prompt::create_dynamic_prompt(
             conn,
             self.service.clone(),
             self.sessions.clone(),
+            self.prompts.clone(),
             objects,
-            self.socket_path.clone(),
+            Arc::clone(&self.coordinator),
+            header.sender().map(|s| s.to_string()),
         )
         .await?;
         Ok((Vec::new(), prompt_path))
@@ -231,8 +239,7 @@ impl SecretServiceDbus {
         objects: Vec<OwnedObjectPath>,
     ) -> zbus::fdo::Result<(Vec<OwnedObjectPath>, OwnedObjectPath)> {
         let _ = self.service.lock().await;
-        let prompt_path = OwnedObjectPath::try_from("/").unwrap();
-        Ok((objects, prompt_path))
+        Ok((objects, root_path()))
     }
 
     async fn get_secrets(
@@ -241,10 +248,13 @@ impl SecretServiceDbus {
         items: Vec<OwnedObjectPath>,
         session_path: OwnedObjectPath,
     ) -> zbus::fdo::Result<HashMap<OwnedObjectPath, SecretStruct>> {
-        let sessions = self.sessions.read().await;
-        let session = sessions
-            .get(&session_path)
-            .ok_or_else(|| zbus::fdo::Error::InvalidArgs("Session not found".into()))?;
+        let session = {
+            let sessions = self.sessions.read().await;
+            sessions
+                .get(&session_path)
+                .cloned()
+                .ok_or_else(|| zbus::fdo::Error::InvalidArgs("Session not found".into()))?
+        };
         session
             .verify_owner(header.sender().map(|s| s.as_str()))
             .map_err(zbus::fdo::Error::AccessDenied)?;
@@ -279,14 +289,20 @@ impl SecretServiceDbus {
 
     async fn read_alias(&self, name: &str) -> zbus::fdo::Result<OwnedObjectPath> {
         if name == "default" {
-            Ok(OwnedObjectPath::try_from("/org/freedesktop/secrets/collection/login").unwrap())
+            Ok(default_collection_path())
         } else {
-            Ok(OwnedObjectPath::try_from("/").unwrap())
+            Ok(root_path())
         }
     }
 
-    async fn set_alias(&self, _name: &str, _collection: OwnedObjectPath) -> zbus::fdo::Result<()> {
-        Ok(())
+    async fn set_alias(&self, name: &str, collection: OwnedObjectPath) -> zbus::fdo::Result<()> {
+        if name == "default" && collection.as_str() == "/org/freedesktop/secrets/collection/login" {
+            Ok(())
+        } else {
+            Err(zbus::fdo::Error::NotSupported(
+                "Custom Secret Service aliases are not supported".into(),
+            ))
+        }
     }
 
     #[zbus(property)]

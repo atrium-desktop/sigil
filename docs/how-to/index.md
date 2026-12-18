@@ -8,7 +8,7 @@ Task-oriented, step-by-step guides and topic walkthroughs for configuring, packa
 
 - **[Packaging Guide](packaging-guide.md)**: Distro packaging recipes for Arch Linux (`PKGBUILD`), Fedora (`.spec`), Debian/Ubuntu (`debian/`), and NixOS.
 - **[Desktop Environment & Compositor Setup](desktop-setup.md)**: Autostart and session management on Hyprland, Sway, River, and Wayland desktop environments.
-- **[Configure Unlock Strategies](configure-unlock.md)**: Detailed setup for PAM automatic unlock, keyfile mode, and GUI prompts.
+- **[Configure Unlock Strategies](configure-unlock.md)**: Detailed setup for PAM automatic unlock, systemd socket activation, and GUI prompts.
 - **[Troubleshoot D-Bus Conflicts](troubleshoot-dbus-conflicts.md)**: Resolving bus name ownership conflicts with GNOME Keyring or KWallet.
 
 ---
@@ -22,4 +22,4 @@ Task-oriented, step-by-step guides and topic walkthroughs for configuring, packa
 
 ## Vault Operations
 
-- **[Vault Lifecycle & Key Management](vault-lifecycle.md)**: Initializing vaults, two-phase password changes, switching security modes, backups, and emergency recovery.
+- **[Vault Lifecycle & Key Management](vault-lifecycle.md)**: Envelope provisioning, password rotation, emergency recovery keys, encrypted backups, and self-healing recovery.

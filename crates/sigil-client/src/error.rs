@@ -2,9 +2,6 @@ use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum ClientError {
-    #[error("XDG_RUNTIME_DIR environment variable is not set")]
-    NoRuntimeDir,
-
     #[error("Failed to connect to sigil socket at {0}: {1}")]
     ConnectionFailed(std::path::PathBuf, std::io::Error),
 

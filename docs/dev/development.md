@@ -8,13 +8,13 @@ This guide establishes the standard local workflow for compiling, running, and d
 
 ### System Libraries
 
-`sigil` requires D-Bus development headers, PAM development headers, and standard C build tools:
+`sigil` requires D-Bus and PAM development headers, `meson`/`ninja`, a C23 compiler (`clang >= 19` for Optics), and Wayland/Vulkan/font development libraries for `sigil-prompter`:
 
 | Distribution | Installation Command |
 | :--- | :--- |
-| **Debian / Ubuntu** | `sudo apt install libdbus-1-dev libpam0g-dev libclang-dev pkg-config` |
-| **Arch Linux** | `sudo pacman -S dbus pam clang pkgconf` |
-| **Fedora** | `sudo dnf install dbus-devel pam-devel clang pkgconf` |
+| **Debian / Ubuntu** | `sudo apt install libdbus-1-dev libpam0g-dev clang meson ninja-build pkg-config` |
+| **Arch Linux** | `sudo pacman -S dbus pam clang meson ninja pkgconf` |
+| **Fedora** | `sudo dnf install dbus-devel pam-devel clang meson ninja-build pkgconf` |
 
 ### Optional Debugging Tools
 
@@ -28,7 +28,7 @@ This guide establishes the standard local workflow for compiling, running, and d
 
 ### Rust Toolchain
 
-Install stable Rust (2021 edition or newer):
+Install stable Rust (>= 1.85, required by Optics Rust 2024 bindings):
 ```bash
 rustup update stable
 ```
@@ -87,7 +87,7 @@ RUST_LOG=debug cargo run -p sigil
 | `NO_COLOR` | Disable ANSI color in text logs |
 | `SIGIL_SOCKET_PATH` | Override the Unix domain socket path |
 | `SIGIL_DATA_DIR` | Override the vault storage directory |
-| `SIGIL_PROMPTER_PATH` | Path to the `sigil-prompter` binary |
+| `SIGIL_PROMPTER` | Path override for the `sigil-prompter` binary |
 
 ---
 

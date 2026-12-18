@@ -6,7 +6,7 @@ This guide details how downstream package maintainers and distribution architect
 
 ## 1. Package Artifacts & File Placements
 
-Under the modern zero-friction envelope architecture (ADR-0002), `sigil` operates as an integrated desktop infrastructure daemon with zero requirement for an administrative CLI. All credential queries are serviced via standard freedesktop.org interfaces (interoperable with `secret-tool`, browsers, and portals).
+Under the modern zero-friction envelope architecture (ADR-0002), `sigil` operates as an integrated desktop infrastructure daemon whose daily credential operations are serviced transparently via standard freedesktop.org interfaces (interoperable with `secret-tool`, browsers, and portals), while shipping built-in subcommands for diagnostics, recovery, backups, and credential profiles.
 
 | Artifact | Source Location | Standard Installation Target | Mode |
 |---|---|---|:---:|
@@ -28,6 +28,7 @@ Under the modern zero-friction envelope architecture (ADR-0002), `sigil` operate
 - C23 compiler (`clang >= 19` for Optics `#embed`)
 - PAM development headers (`pam-devel` on Fedora/Arch; `libpam0g-dev` on Debian/Ubuntu)
 - `pkg-config`, `meson`, `ninja`
+- `slangc` and `spirv-tools` (`spirv-val`) when building Optics shaders from source via `optics-sc`
 - Wayland / Vulkan / font / systemd client development libraries (for `sigil-prompter` static Optics linking; see `.github/workflows/release.yml`)
 - Optics (`liboptics_*.a` archives for canonical static builds, or set `OPTICS_DYNAMIC=1` to link system shared libraries)
 
@@ -45,14 +46,14 @@ Under the modern zero-friction envelope architecture (ADR-0002), `sigil` operate
 ```bash
 # Maintainer: Atrium Desktop Team <dev@atrium-desktop.org>
 pkgname=sigil
-pkgver=1.3.6
+pkgver=1.4.5
 pkgrel=1
 pkgdesc="Industrial-grade, zero-friction Freedesktop Secret Service infrastructure daemon"
 arch=('x86_64' 'aarch64')
 url="https://github.com/atrium-desktop/sigil"
 license=('MIT')
 depends=('pam' 'systemd')
-makedepends=('cargo' 'pkgconf')
+makedepends=('cargo' 'clang' 'meson' 'ninja' 'pkgconf')
 optdepends=(
   'libsecret: for standard CLI inspection via secret-tool'
   'swaylock: screen unlock integration'
@@ -110,7 +111,7 @@ package() {
 
 ```spec
 Name:           sigil
-Version:        1.3.6
+Version:        1.4.5
 Release:        1%{?dist}
 Summary:        Industrial-grade, zero-friction Freedesktop Secret Service daemon
 
@@ -119,7 +120,10 @@ URL:            https://github.com/atrium-desktop/sigil
 Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz
 
 BuildRequires:  cargo
-BuildRequires:  rust >= 1.80
+BuildRequires:  rust >= 1.85
+BuildRequires:  clang >= 19
+BuildRequires:  meson
+BuildRequires:  ninja-build
 BuildRequires:  pam-devel
 BuildRequires:  pkgconfig
 BuildRequires:  systemd-rpm-macros

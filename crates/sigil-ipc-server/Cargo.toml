@@ -7,13 +7,11 @@ description = "Native IPC Unix domain socket server and systemd activation adapt
 license.workspace = true
 
 [dependencies]
-sigil-types = { path = "../sigil-types" }
 sigil-vault = { path = "../sigil-vault" }
 sigil-ipc = { path = "../sigil-ipc", features = ["async"] }
 tokio = { workspace = true, features = ["net", "io-util", "sync", "time", "rt", "process"] }
 tracing = { workspace = true }
 zeroize = { workspace = true, features = ["derive"] }
-thiserror = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]

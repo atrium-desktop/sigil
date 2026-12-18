@@ -37,6 +37,7 @@ docs/
 - **[Application & Client Integration](how-to/application-integration.md)**: Connecting browsers (Chrome/Brave), Git credentials (`git-credential-libsecret`), and programming language SDKs.
 - **[Sandboxed Applications & Portal Guide](how-to/sandboxed-apps-portal.md)**: Flatpak / Snap sandboxing and isolated per-application secret derivation via `org.freedesktop.portal.Secret`.
 - **[Vault Lifecycle & Key Management](how-to/vault-lifecycle.md)**: Initializing vaults, two-phase password changes, backups, and emergency recovery.
+- **[How-To Guides Index](how-to/index.md)**: Full list of operational guides.
 
 ---
 
@@ -44,7 +45,8 @@ docs/
 
 - **[Native IPC Specification](reference/native-ipc.md)**: Unix socket framing, protocol payloads, and peer authentication.
 - **[Storage Format](reference/storage-format.md)**: Encrypted vault format, Argon2id KDF sidecar, and permission invariants.
-- **[CLI Tooling](reference/cli.md)**: Standard CLI integration via `secret-tool` and `busctl`.
+- **[CLI Tooling](reference/cli.md)**: `sigil` CLI, `sigil-prompter`, `secret-tool`, and `busctl`.
+- **[Reference Index](reference/index.md)**: Full index of protocol, storage, and CLI references.
 
 ---
 
@@ -54,10 +56,11 @@ docs/
 - **[Threat Model](explanation/threat-model.md)**: Trust boundaries, security claims, and non-claims.
 - **[Freedesktop Specifications](explanation/freedesktop-spec.md)**: Secret Service API and Portal Secret integration.
 - **[Unlock Strategies](explanation/unlock-strategies.md)**: Envelope key slots, transparent PAM pass-through, and session zeroization.
+- **[Explanations Index](explanation/index.md)**: Conceptual guides and design rationale.
 
 ---
 
 ### Architecture Decisions & Engineering Standards
 
-- **[Architecture Decision Records](adr/index.md)**: Canonical architectural decision registry ([ADR-0001](adr/0001-zero-compromise-memory-first-security-architecture.md) through [ADR-0005](adr/0005-docgov-decoupling-flat-standards-suite-and-documentation-topology-modernization.md)).
+- **[Architecture Decision Records](adr/index.md)**: Canonical architectural decision registry (`ADR-0001` through current).
 - **[Developer Portal](dev/index.md)**: Contributor workflows, testing runbooks, living subsystem blueprints, and authoritative standards suite in `docs/dev/standards/`.

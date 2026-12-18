@@ -11,7 +11,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   # The pinned Optics version. Keep this in lockstep with Cargo.toml.
-  OPTICS_TAG: v0.0.106
+  OPTICS_TAG: v0.0.113
 
 jobs:
   build-release:
@@ -110,12 +110,11 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           ARCH="$(uname -m)"
           DIST="sigil-${VERSION}-linux-${ARCH}"
-          mkdir -p "${DIST}/bin" "${DIST}/lib" "${DIST}/systemd/user" "${DIST}/systemd/portals" "${DIST}/dbus"
+          mkdir -p "${DIST}/bin" "${DIST}/lib" "${DIST}/systemd/user" "${DIST}/dbus"
           cp target/release/sigil "${DIST}/bin/"
           cp target/release/sigil-prompter "${DIST}/bin/"
           cp target/release/libpam_sigil.so "${DIST}/lib/"
           cp systemd/user/* "${DIST}/systemd/user/" 2>/dev/null || true
-          cp systemd/portals/* "${DIST}/systemd/portals/" 2>/dev/null || true
           cp dbus/* "${DIST}/dbus/" 2>/dev/null || true
           cp README.md CHANGELOG.md "${DIST}/" 2>/dev/null || true
           tar -czvf "${DIST}.tar.gz" "${DIST}"

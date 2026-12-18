@@ -31,7 +31,8 @@ You should see `sigil` actively serving the object paths:
 - `/org/freedesktop/secrets`
 - `/org/freedesktop/secrets/collection/login`
 - `/org/freedesktop/secrets/aliases/default`
-- `/org/freedesktop/secrets/prompt/default`
+
+(Unlock prompts are exported dynamically on demand at `/org/freedesktop/secrets/prompt/p_<id>` and deregistered on completion, dismissal, or peer disconnect.)
 
 ---
 
@@ -42,10 +43,9 @@ With `pam_sigil.so` configured:
 1. **Initial Login**: Users entering their password at the display manager (Greetd / TTY) automatically provision and unlock their vault.
 2. **Lock Screen Dismissal**: When unlocking with `tessera-lock`, `swaylock`, or `hyprlock`, PAM re-transmits the password directly over the native socket in volatile memory.
 
-### Dual-Trigger Session Zeroization (Away-from-Desk)
-When your display locks or you switch desktop sessions:
-- `systemd-logind` broadcasts `org.freedesktop.login1.Session.Lock`.
-- The session `Active` attribute drops to `false`.
+### Session-Bound Zeroization (Away-from-Desk)
+When your display locks or the system prepares to sleep:
+- `systemd-logind` broadcasts `org.freedesktop.login1.Session.Lock`, sets `Session.LockedHint` to `true`, or emits `Manager.PrepareForSleep(true)`.
 - `sigil` intercepts these signals and wipes the `VolumeKey` and decrypted caches using `zeroize::Zeroize`.
 
 ---

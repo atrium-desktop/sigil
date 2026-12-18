@@ -65,7 +65,7 @@ pub enum Commands {
     /// Unlock the running Sigil credential daemon from terminal
     Unlock {
         /// Unlock password (if omitted, prompts interactively with echo disabled)
-        #[arg(long = "password", env = "SIGIL_PASSWORD")]
+        #[arg(long = "password", env = "SIGIL_PASSWORD", hide_env_values = true)]
         password: Option<String>,
 
         /// Read unlock password from file
@@ -81,11 +81,19 @@ pub enum Commands {
     /// Recover and re-synchronize a desynchronized vault with a new password
     Recover {
         /// Previous password or emergency recovery key
-        #[arg(long = "recovery-secret", env = "SIGIL_RECOVERY_SECRET")]
+        #[arg(
+            long = "recovery-secret",
+            env = "SIGIL_RECOVERY_SECRET",
+            hide_env_values = true
+        )]
         recovery_secret: Option<String>,
 
         /// New session login password to seal Slot 0
-        #[arg(long = "new-password", env = "SIGIL_NEW_PASSWORD")]
+        #[arg(
+            long = "new-password",
+            env = "SIGIL_NEW_PASSWORD",
+            hide_env_values = true
+        )]
         new_password: Option<String>,
     },
     /// Manage emergency recovery keys (Slot 1)
@@ -116,7 +124,11 @@ pub enum Commands {
         output: PathBuf,
 
         /// Archive encryption password (defaults to vault unlock password if omitted)
-        #[arg(long = "archive-password", env = "SIGIL_BACKUP_PASSWORD")]
+        #[arg(
+            long = "archive-password",
+            env = "SIGIL_BACKUP_PASSWORD",
+            hide_env_values = true
+        )]
         archive_password: Option<String>,
     },
     /// Import credentials from an encrypted backup archive
@@ -126,7 +138,11 @@ pub enum Commands {
         input: PathBuf,
 
         /// Archive decryption password (defaults to vault unlock password if omitted)
-        #[arg(long = "archive-password", env = "SIGIL_BACKUP_PASSWORD")]
+        #[arg(
+            long = "archive-password",
+            env = "SIGIL_BACKUP_PASSWORD",
+            hide_env_values = true
+        )]
         archive_password: Option<String>,
     },
     /// Record and switch application-agnostic credential profiles via snapshot diff

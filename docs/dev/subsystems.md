@@ -26,8 +26,8 @@ It unifies two distinct desktop security paradigms:
                   │  Secret Service adapter   │                         xdg-desktop-portal-atrium
                   │             │             │                                  │
                   │             ▼             │                                  ▼ (sigil-client)
-                  │        sigil-core         │                       Unix Domain Socket (SO_PEERCRED)
-                  │  (crypto / store / state) │                       /run/user/<uid>/sigil/native.sock
+                  │        sigil-vault        │                       Unix Domain Socket (SO_PEERCRED)
+                  │  (store / state machine)  │                       /run/user/<uid>/sigil/native.sock
                   │             │             │                                  │
                   │             ▼             │◄─────────────────────────────────┤
                   │  native IPC server/socket │◄─── pam_sigil.so (login/lock/chauthtok)
@@ -35,14 +35,14 @@ It unifies two distinct desktop security paradigms:
                                 │
                                 ▼
                      systemd-logind system bus
-                     (Lock & Active=false signals)
+                     (Lock, LockedHint & PrepareForSleep)
 ```
 
 ---
 
 ## 2. Crate Decomposition & Responsibilities
 
-The workspace is organized into seven specialized crates across four concentric layers:
+The workspace is organized into 10 production crates across 5 concentric layers (plus 2 dev-only test crates: `sigil-test-support` and `tests/`):
 
 ```text
 sigil/
@@ -52,21 +52,23 @@ sigil/
 ├── crates/
 │   ├── sigil-types/          # Layer 0: Ubiquitous domain types, safe memory wrappers (SecretBytes, LockState)
 │   ├── sigil-crypto/         # Layer 1: Authenticated modern vault crypto (XChaCha20Poly1305, Argon2id, HKDF, LockedKeyBox)
-│   ├── sigil-vault/          # Layer 2: Envelope multi-slot store (FileVaultStore) & lifecycle engine (SigilService)
+│   ├── sigil-vault/          # Layer 2: Envelope multi-slot store (FileVaultStore), lifecycle engine (SigilService), & UnlockCoordinator port
 │   ├── sigil-ipc/            # Layer 2: Wire protocol framing, codecs, SO_PEERCRED & socket path locator
-│   ├── sigil-ipc-server/     # Layer 3: Native IPC Unix domain socket listener & systemd socket activation
+│   ├── sigil-ipc-server/     # Layer 3: Native IPC Unix domain socket listener, systemd activation, & PrompterCoordinator
 │   ├── sigil-dbus-secrets/   # Layer 3: D-Bus org.freedesktop.secrets protocol adapter (encapsulates DH/AES-CBC session crypto)
 │   ├── sigil-client/         # Layer 3: Rust client SDK with dual async/sync APIs
-│   ├── sigil/                # Layer 4: Host daemon assembly, process hardening, logind listener
+│   ├── sigil/                # Layer 4: Host daemon assembly, process hardening, logind listener, CLI & profile manager
 │   ├── sigil-prompter/       # Layer 4: Optics GUI unlock dialog (pure sync, zero Tokio dependency)
-│   └── sigil-pam/            # Layer 4: Hardened PAM authentication module pam_sigil.so (pure sync, zero crypto, zero Tokio)
+│   ├── sigil-pam/            # Layer 4: Hardened PAM authentication module pam_sigil.so (pure sync, zero crypto, zero Tokio)
+│   └── sigil-test-support/   # Dev-only: Hermetic test harness utilities (never a production dependency)
+└── tests/                    # Dev-only: Workspace integration and E2E test suites (`sigil-tests`)
 ```
 
 ### `crates/sigil-types` (Layer 0)
 The foundational domain language:
-- **Safe Memory Containers**: `SecretBytes` (`#[zeroize(drop)]`, redacted Debug and Display).
+- **Safe Memory Containers**: `SecretBytes`, `SecretString` (`#[zeroize(drop)]`, redacted Debug and Display).
 - **Domain State**: `LockState` (`Uninitialized`, `Locked`, `Unlocked`, `Desynced`).
-- **Domain Identifiers**: `Namespace`, `Subject`, `Purpose`, `CredentialId`, `CredentialMetadata`.
+- **Domain Identifiers**: `Namespace`, `Subject`, `Purpose`.
 - **Zero I/O Guarantee**: Zero socket, network, or asynchronous runtime dependencies.
 
 ### `crates/sigil-crypto` (Layer 1)
@@ -80,6 +82,7 @@ Modern vault cryptography:
 The vault engine and persistence layer:
 - **`store`**: Envelope Multi-Slot Storage (v2 format). The encrypted vault payload is protected by a 256-bit `VolumeKey` stored in independent envelope key slots (`vault.meta`, `vault.slots/`, `vault.data`). Updates are atomic using atomic file replace semantics (`atomic_replace`).
 - **`service`**: Thread-safe daemon state machine (`Unlocked`, `Locked`, `Uninitialized`, `Desynced`). Manages key eviction, auto-provisioning, password rotation, recovery sync, and collection/item CRUD operations.
+- **`unlock`**: Pure, transport- and UI-agnostic `UnlockCoordinator` port (`UnlockOutcome`, `NoopUnlockCoordinator`) used by Layer 3 protocol adapters via dependency inversion (`[INV-ARCH-05]`).
 
 ### `crates/sigil-ipc` (Layer 2)
 Lightweight wire framing and IPC codecs:
@@ -89,16 +92,17 @@ Lightweight wire framing and IPC codecs:
 - **Feature-Gated Runtime**: Default `async` with optional pure `sync` profile eliminating Tokio from synchronous consumers.
 
 ### `crates/sigil-ipc-server` (Layer 3)
-Native Unix domain socket server:
+Native Unix domain socket server and interactive prompter coordinator:
 - Hosts the native socket endpoint at `/run/user/<uid>/sigil/native.sock`.
 - Adopts systemd socket activation on file descriptor 3 (`LISTEN_FDS`).
-- Enforces `SO_PEERCRED` checks on every connection and dispatches to `SigilService`.
+- Enforces `SO_PEERCRED` and `PortalPeerPolicy` checks on every connection and dispatches to `SigilService`.
+- Implements `sigil_vault::UnlockCoordinator` via `PrompterCoordinator` (single-flight `sigil-prompter` spawning, live Wayland socket discovery, waiter cancellation, and crash cooldown), injected into both `NativeIpcServer` and `SecretServiceDbus` by Layer 4 (`sigil`).
 
 ### `crates/sigil-dbus-secrets` (Layer 3)
 Secret Service D-Bus adapter:
 - Implements freedesktop.org Secret Service specification over `zbus`.
 - Translates D-Bus object paths (`/org/freedesktop/secrets/collection/...`) and method calls into `sigil-vault` operations.
-- Encapsulates legacy RFC 2631 Diffie-Hellman (1024-bit MODP) and AES-128-CBC session negotiation.
+- Encapsulates legacy RFC 2409 Diffie-Hellman (1024-bit MODP) and AES-128-CBC session negotiation.
 
 ### `crates/sigil-client` (Layer 3)
 Rust client library with dual APIs:
@@ -108,7 +112,7 @@ Rust client library with dual APIs:
 ### `crates/sigil` (Layer 4)
 The host daemon binary:
 - **Process Hardening**: Explicitly disables core dumps and ptrace attachments (`PR_SET_DUMPABLE=0`, `RLIMIT_CORE=0`, `mlockall`).
-- **Lifecycle Integration**: Subscribes to `org.freedesktop.login1` signals (`Session.Lock` and `Active=false`) to instantly zeroize master keys upon lock or fast user switching.
+- **Lifecycle Integration**: Subscribes to `org.freedesktop.login1` signals (`Session.Lock`, `Session.LockedHint`, and `Manager.PrepareForSleep`) to instantly zeroize master keys upon screen lock or system suspend.
 - **Startup Coordination**: Mounts `sigil-ipc-server` and `sigil-dbus-secrets` over the unified `SigilService`.
 
 ### `crates/sigil-prompter` (Layer 4)
@@ -132,7 +136,7 @@ Pluggable Authentication Module (`pam_sigil.so`):
 1. User logs in via display manager (GDM, SDDM, greetd).
 2. `pam_sigil.so` receives authentication token in `pam_sm_authenticate`.
 3. PAM forwards token to `/run/user/<uid>/sigil/native.sock`.
-4. If daemon state is `Uninitialized`, `sigil-core` generates a cryptographically random 256-bit `VolumeKey`, wraps it with the user's login password via Argon2id into Key Slot 0, initializes the empty vault, and sets state to `Unlocked`.
+4. If daemon state is `Uninitialized`, `sigil-vault` generates a cryptographically random 256-bit `VolumeKey`, wraps it with the user's login password via Argon2id into Key Slot 0, initializes the empty vault, and sets state to `Unlocked`.
 5. Zero friction: the user never sees an unlock prompt.
 
 ### 3.2 Decrypt-on-Demand
@@ -143,7 +147,7 @@ Pluggable Authentication Module (`pam_sigil.so`):
 5. In-memory decrypted buffer implements `Zeroize` and is immediately cleared on drop.
 
 ### 3.3 Session Lock & Seat Eviction
-1. User locks screen or seat becomes inactive (`Active=false`).
+1. User locks screen or system prepares for sleep (`Session.Lock` / `LockedHint` / `PrepareForSleep`).
 2. `sigil` daemon receives `org.freedesktop.login1` signal.
 3. Master `VolumeKey` and cached state are zeroized in memory. State transitions to `Locked`.
 4. Subsequent secret queries block or return locked errors until re-unlocked via PAM or prompter.

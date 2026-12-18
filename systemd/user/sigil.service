@@ -1,6 +1,6 @@
 [Unit]
 Description=Sigil Secret Service Daemon
-Documentation=https://github.com/atrium-os/sigil
+Documentation=https://github.com/atrium-desktop/sigil
 Wants=sigil.socket dbus.socket
 After=sigil.socket dbus.socket
 PartOf=graphical-session.target

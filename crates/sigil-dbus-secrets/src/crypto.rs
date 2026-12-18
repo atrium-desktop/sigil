@@ -114,7 +114,7 @@ pub fn encrypt_secret_service_aes128(
     let cipher = Aes128CbcEnc::new_from_slices(aes_key, &iv)
         .map_err(|e| SessionCryptoError::Failed(format!("AES-128-CBC init failed: {e}")))?;
 
-    let mut buf = vec![0u8; plaintext.len() + 16];
+    let mut buf = zeroize::Zeroizing::new(vec![0u8; plaintext.len() + 16]);
     buf[..plaintext.len()].copy_from_slice(plaintext);
     let ciphertext = cipher
         .encrypt_padded_mut::<Pkcs7>(&mut buf, plaintext.len())
@@ -137,14 +137,12 @@ pub fn decrypt_secret_service_aes128(
     let cipher = Aes128CbcDec::new_from_slices(aes_key, iv)
         .map_err(|e| SessionCryptoError::Failed(format!("AES-128-CBC init failed: {e}")))?;
 
-    let mut buf = ciphertext.to_vec();
+    let mut buf = zeroize::Zeroizing::new(ciphertext.to_vec());
     let decrypted = cipher
         .decrypt_padded_mut::<Pkcs7>(&mut buf)
         .map_err(|e| SessionCryptoError::Failed(format!("AES-128-CBC decryption failed: {e}")))?;
 
-    let secret = SecretBytes::new(decrypted.to_vec());
-    buf.zeroize();
-    Ok(secret)
+    Ok(SecretBytes::new(decrypted.to_vec()))
 }
 
 #[cfg(test)]

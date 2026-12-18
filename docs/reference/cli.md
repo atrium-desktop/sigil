@@ -13,7 +13,7 @@ In accordance with ADR-0002 (Zero-Friction Desktop Lifecycle) and modern Unix er
 ### Synopsis
 
 ```bash
-sigil [OPTIONS]
+sigil [OPTIONS] [COMMAND]
 ```
 
 ### Options
@@ -28,6 +28,20 @@ sigil [OPTIONS]
 | `--password-file <FILE>`| | *(None)* | *(None)* | Read headless vault unlock password from a file. |
 | `--verbose` | `-v` | *(None)* | `info` level | Increase logging verbosity (`-v` for `debug`, `-vv` for `trace`). |
 | `--quiet` | `-q` | *(None)* | `info` level | Suppress non-error log messages (restricts output to `error`). Conflicts with `--verbose`. |
+
+#### Additional Runtime Environment Variables
+
+| Environment Variable | Applies To | Description |
+|---|---|---|
+| `RUST_LOG` | `sigil` | Standard `tracing_subscriber` filter directive (overrides `-v` / `-q`). |
+| `SIGIL_LOG_FORMAT` | `sigil` | Log output format: `text` (default) or `json`. |
+| `NO_COLOR` | `sigil` | When set, disables ANSI colors in text logs. |
+| `SIGIL_PROMPTER` | `sigil` | Explicit path override for the `sigil-prompter` binary. |
+| `SIGIL_PORTAL_ALLOWED_EXES` | `sigil` | Colon-separated canonical executable allowlist for `atrium.portal.Secret/v1` IPC callers. |
+| `SIGIL_ALLOW_UNRESTRICTED_PORTAL_IPC` | `sigil` | Set to `1` to bypass portal `/proc/<pid>/exe` verification (diagnostics only). |
+| `SIGIL_RECOVERY_SECRET` | `sigil recover` | Env fallback for `--recovery-secret`. |
+| `SIGIL_NEW_PASSWORD` | `sigil recover` | Env fallback for `--new-password`. |
+| `SIGIL_BACKUP_PASSWORD` | `sigil export-vault` / `import-vault` | Env fallback for `--archive-password`. |
 
 ### Configuration Precedence
 
@@ -102,41 +116,45 @@ sigil recovery-key verify SIGIL-RKEY-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX
 ```
 
 #### `sigil doctor`
-Executes an automated, 7-point diagnostic suite checking D-Bus name ownership, conflicting keyrings (`gnome-keyring`, `kwallet`), systemd socket state, storage permissions, graphical display variables, and PAM module placement:
+Executes an automated 7-point diagnostic suite checking Native IPC socket liveness and permissions, vault storage permissions and manifest integrity, D-Bus `org.freedesktop.secrets` ownership (and conflicting `gnome-keyring`/`kwallet` daemons), graphical display availability, `sigil-prompter` binary resolution, `pam_sigil.so` placement, and process hardening (`PR_GET_DUMPABLE`, `RLIMIT_CORE`). Exits non-zero if any check fails:
 ```bash
 sigil doctor
 ```
 
 #### `sigil import-credentials`
-Imports credential items from an external JSON or CSV file into a collection:
+Imports credential items from an external JSON or CSV file into a collection (`-i`/`--input`, `-c`/`--collection`, `--format json|csv`):
 ```bash
 sigil import-credentials --input credentials.json --collection login
-sigil import-credentials --input passwords.csv --format csv
+sigil import-credentials -i passwords.csv --format csv
 ```
 
 #### `sigil export-vault` & `sigil import-vault`
-Creates or restores authenticated, encrypted offline disaster recovery archives (Argon2id + XChaCha20-Poly1305):
+Creates or restores authenticated, encrypted offline disaster recovery archives (Argon2id + XChaCha20-Poly1305; `-o`/`--output`, `-i`/`--input`). Both commands require unlocking the vault via global `--password`, `--password-file`, or `SIGIL_PASSWORD` (the exported file is written with mode `0600`):
 ```bash
 # Export encrypted backup archive
-sigil export-vault --output ~/vault-backup.enc --archive-password "$BACKUP_PWD"
+sigil --password-file /path/to/vault.pass export-vault \
+    --output ~/vault-backup.enc --archive-password "$BACKUP_PWD"
 
 # Import encrypted backup archive
-sigil import-vault --input ~/vault-backup.enc --archive-password "$BACKUP_PWD"
+sigil --password-file /path/to/vault.pass import-vault \
+    --input ~/vault-backup.enc --archive-password "$BACKUP_PWD"
 ```
 
 #### `sigil profile`
 Application-agnostic credential profile manager built on snapshot-diff encapsulation over DH-encrypted `org.freedesktop.secrets` D-Bus (see [ADR-0012](../adr/0012-application-agnostic-credential-profiles-via-snapshot-diff.md)):
 ```bash
 # Record credential additions/modifications and encapsulate them as a named profile
+# Options: -c/--collection <COL>, --save-previous <NAME>, --restore, --force, -y/--yes
 sigil profile record agy-personal
 
 # Record while also saving the pre-change credential as a profile and restoring it afterwards
 sigil profile record agy-personal --save-previous agy-work --restore
 
-# Record around a wrapped command
-sigil profile record agy-personal -- agy
+# Record around a wrapped command (non-interactive)
+sigil profile record agy-personal -y -- agy
 
 # Switch active credential (automatically syncs back refreshed live tokens first)
+# Options: --no-sync, --dry-run, --force
 sigil profile use agy-work
 sigil profile use agy-work --dry-run
 

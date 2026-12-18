@@ -18,8 +18,8 @@ In modern sandboxed environments (like Flatpak):
                │    Master Key (in memory)     │
                └──────────────┬────────────────┘
                               │
-               HKDF-SHA256(salt="org.freedesktop.portal.Secret",
-                           info=app_id)
+               HKDF-SHA256(ikm=VolumeKey, salt=none,
+                           info="atrium.portal.Secret/v1\0<app_id>\0master-secret")
                               │
                ┌──────────────┴────────────────┐
                ▼                               ▼

@@ -111,12 +111,7 @@ pub struct SecretFingerprint(String);
 impl SecretFingerprint {
     pub fn from_secret(secret: &[u8]) -> Self {
         let digest = Sha256::digest(secret);
-        let mut hex = String::with_capacity(64);
-        for byte in digest {
-            use std::fmt::Write;
-            let _ = write!(&mut hex, "{byte:02x}");
-        }
-        Self(hex)
+        Self(sigil_types::encode_hex(&digest))
     }
 
     pub fn short(&self) -> String {

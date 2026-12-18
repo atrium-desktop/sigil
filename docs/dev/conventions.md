@@ -16,7 +16,8 @@ a comment explaining why:
 |---------|------|--------|
 | Internal logic | `Result<T, Box<dyn Error + Send + Sync>>` | Flexible `?` propagation across threads |
 | D-Bus interface methods | `zbus::fdo::Result<T>` | Maps to D-Bus error replies |
-| `sigil-core` | `core::error::Result<T>` | No async, no D-Bus, typed errors |
+| `sigil-crypto` | `sigil_crypto::Result<T>` (`CryptoError`) | Pure cryptographic primitives, no async, no D-Bus |
+| `sigil-vault` | `sigil_vault::Result<T>` (`SigilError`) | Domain & persistence errors |
 
 Convert between layers at the boundary:
 ```rust
@@ -29,15 +30,13 @@ a condition genuinely cannot fail, with a message that explains why.
 
 ## Concurrency
 
-- Use `tokio::sync::RwLock` for the shared `State` — reads are far more frequent than writes.
-- Never hold a `RwLock` guard across an `.await` point unless you have deliberately designed for
-  it. The typical pattern is:
+- Use `tokio::sync::RwLock` inside `SigilService` — reads are far more frequent than writes.
+- Never hold a `RwLock` guard across blocking KDF (`Argon2id`) or disk `flock` calls; offload CPU/disk-bound slot operations to `tokio::task::spawn_blocking`.
+- Keep lock acquisitions short-lived:
   ```rust
-  let value = { self.state.read().await.field.clone() };
-  // do async work with value
+  let store = { self.inner.read().await.store.clone() };
+  // offload blocking KDF / I/O work without holding the RwLock
   ```
-- `sync_to_vault()` is called with the state read lock **not held** — it acquires its own
-  short-lived read lock internally.
 
 ## Sensitive Data
 
@@ -52,13 +51,11 @@ a condition genuinely cannot fail, with a message that explains why.
 2. Session AES keys (`SessionAlgorithm::Dh`) use a manual `Drop` impl to call `zeroize()`
    because enums cannot use `#[zeroize(drop)]` directly on a variant.
 
-3. Decrypt buffers must be zeroed immediately after use, even on the error path:
+3. Decrypt buffers must be zeroed immediately after use, even on error paths — prefer `zeroize::Zeroizing`:
    ```rust
-   let mut buf = ciphertext.to_vec();
-   match decryptor.decrypt_padded_mut::<Pkcs7>(&mut buf) {
-       Ok(pt) => { let r = pt.to_vec(); buf.zeroize(); Ok(r) }
-       Err(e) => { buf.zeroize(); Err(e.into()) }
-   }
+   let mut buf = zeroize::Zeroizing::new(ciphertext.to_vec());
+   let decrypted = decryptor.decrypt_padded_mut::<Pkcs7>(&mut buf)?;
+   Ok(SecretBytes::new(decrypted.to_vec()))
    ```
 
 4. **Never log** passwords, decrypted secrets, AES keys, or DH private keys. Log only
@@ -99,26 +96,18 @@ and breaks compatibility with all Secret Service clients.
 
 ## Vault Persistence
 
-Every mutation of the secret store (create, update, delete) must call `state.sync_to_vault()`.
-The helper in `State` iterates all non-deleted collections and items atomically:
-
-```rust
-// After mutating an item:
-self.state.read().await.sync_to_vault().await;
-```
-
-If you add a new write path, ensure `sync_to_vault()` is called before returning `Ok`.
+Every mutation of the secret store (create, update, delete) in `SigilService` must persist atomically via `mutate_and_persist` (which serializes writes, runs `FileVaultStore::save` under `flock(2)` on a blocking thread, and commits in-memory state only after disk commit succeeds) before returning `Ok`.
 
 ## Commit Messages
 
 Follow [Conventional Commits](https://www.conventionalcommits.org/):
 
-```
+```text
 feat: implement Service.SearchItems
 fix: use HKDF-SHA256 for session key derivation
-refactor: extract sync_to_vault into State
+refactor: unify interactive unlock under PrompterCoordinator
 docs: update DH key exchange description
-test: add full_dh_roundtrip integration test
+test: add test_dh_session_roundtrip unit test
 ```
 
 Breaking changes must include `!` after the type: `feat!: change vault file format`.

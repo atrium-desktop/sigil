@@ -5,10 +5,10 @@
 Secret Service specification and XDG Desktop Portal Secret backend for modern Linux desktops (Atrium, Tessera, Hyprland, Sway, River).
 
 It provides a transparent, zero-touch credential lifecycle matching macOS Keychain quality:
-- **Zero-Touch Provisioning**: Initialized automatically on first user login via PAM. No CLI commands, no configuration dialogs.
+- **Zero-Touch Provisioning**: Initialized automatically on first user login via PAM — no manual setup required (with optional `sigil` CLI subcommands for diagnostics, recovery, backups, and credential profiles).
 - **Envelope Multi-Slot Storage**: 256-bit CSPRNG `VolumeKey` protects bulk data; user passwords wrap the key in independent slots (`vault.slots/`).
 - **Race-Free Socket Activation**: Managed via `sigil.socket` on `%t/sigil/native.sock`. Eliminates cold-boot timing races.
-- **Away-from-Desk Memory Zeroization**: Monitored via systemd-logind. Screen lock or fast user switching (`Active=false`) instantly wipes keys in RAM using `zeroize::Zeroize`.
+- **Away-from-Desk Memory Zeroization**: Monitored via systemd-logind (`Session.Lock`, `Session.LockedHint`, `PrepareForSleep`) to instantly wipe keys in RAM using `zeroize::Zeroize`.
 - **Self-Healing Password Synchronization**: Catches `passwd` changes via `pam_sm_chauthtok` to atomically re-encrypt Slot 0. Administrator resets automatically trigger self-healing recovery prompts on next access.
 
 ---
@@ -37,7 +37,7 @@ It provides a transparent, zero-touch credential lifecycle matching macOS Keycha
                               │
                               ▼
                    systemd-logind system bus
-                   (Lock & Active=false monitoring)
+                   (Lock, LockedHint & PrepareForSleep)
 ```
 
 ---
@@ -80,7 +80,7 @@ Only one daemon can own `org.freedesktop.secrets` on the user session bus:
 ```bash
 # Mask legacy keyrings
 systemctl --user mask gnome-keyring-daemon.service gnome-keyring-daemon.socket
-systemctl --user mask kwallet5.service kwalletd5.service
+systemctl --user mask kwalletd5.service kwallet-pam.service
 
 # Remove stale D-Bus service files if present
 rm -f ~/.local/share/dbus-1/services/org.freedesktop.secrets.service
@@ -92,26 +92,28 @@ Add `pam_sigil.so` to your system authentication and password stacks:
 
 #### Login & Session (`/etc/pam.d/system-login` or `/etc/pam.d/login`)
 ```pam
-# Authenticate & capture token in memory
-auth       sufficient   pam_unix.so try_first_pass nullok
-auth       required     pam_deny.so
+# Authenticate & capture token in memory (avoid `sufficient` before pam_sigil.so)
+auth       [success=1 default=ignore]  pam_unix.so try_first_pass nullok
+auth       default=die                 pam_deny.so
+auth       optional                    pam_sigil.so
 
 # Password changes: cascade rotation to Slot 0
-password   sufficient   pam_unix.so sha512 shadow try_first_pass use_authtok
-password   optional     pam_sigil.so
+password   sufficient                  pam_unix.so sha512 shadow try_first_pass use_authtok
+password   optional                    pam_sigil.so
 
 # Session: connect to socket-activated sigil after pam_systemd
-session    required     pam_systemd.so
-session    optional     pam_sigil.so
+session    required                    pam_systemd.so
+session    optional                    pam_sigil.so
 ```
 
 #### Screen Locker (`/etc/pam.d/tessera-lock`, `/etc/pam.d/swaylock`, or `/etc/pam.d/hyprlock`)
 ```pam
 #%PAM-1.0
-auth       sufficient   pam_unix.so try_first_pass
-auth       optional     pam_sigil.so
-account    include      system-login
-session    optional     pam_sigil.so
+auth       [success=1 default=ignore]  pam_unix.so try_first_pass
+auth       default=die                 pam_deny.so
+auth       optional                    pam_sigil.so
+account    include                     system-login
+session    optional                    pam_sigil.so
 ```
 
 ---
@@ -152,7 +154,7 @@ busctl --user status org.freedesktop.secrets
 | **Slot Key Wrapping** | Argon2id (64 MiB RAM, 3 iterations, 4 lanes) |
 | **In-Transit Wire** | Diffie-Hellman Key Exchange (`dh-ietf1024-sha256-aes128-cbc-pkcs7`) |
 | **In-Memory Hardening** | `ZeroizeOnDrop`, `PR_SET_DUMPABLE = 0`, and `RLIMIT_CORE = 0` |
-| **Away-from-Desk Eviction** | Systemd-logind `Lock` signal & `Active=false` property zeroization |
+| **Away-from-Desk Eviction** | Systemd-logind `Lock`, `LockedHint`, and `PrepareForSleep` zeroization |
 | **IPC Isolation** | Kernel-level `SO_PEERCRED` UID equality and system account filtering |
 
 ---

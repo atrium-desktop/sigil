@@ -1,17 +1,26 @@
+pub mod prompter;
+
+pub use prompter::{
+    discover_live_wayland_socket, resolve_prompter_bin, InteractiveUnlockConfig,
+    PrompterCoordinator, DEFAULT_INTERACTIVE_UNLOCK_TIMEOUT, PROMPTER_CRASH_COOLDOWN,
+};
+
 use sigil_ipc::{
     check_peer_credentials, encode_response_into, peer_executable_path, read_request,
     write_response, IpcRequest, IpcResponse, LockState, PeerCredentials, MAX_FRAME_SIZE,
 };
-use sigil_vault::{Namespace, Purpose, Result, SigilError, SigilService, Subject};
+use sigil_vault::{
+    Namespace, Purpose, Result, SigilError, SigilService, Subject, UnlockCoordinator, UnlockOutcome,
+};
 use std::fs;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::Semaphore;
 use tracing::{debug, error, info, trace, warn, Instrument};
 use zeroize::Zeroizing;
 
@@ -27,12 +36,6 @@ pub const DEFAULT_FRAME_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Maximum time the server spends writing a single response frame.
 pub const DEFAULT_FRAME_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Default wall-clock budget for an interactive unlock prompt spawned on behalf
-/// of a native IPC caller (`GetApplicationSecret`). Kept well below the
-/// portal's 300s socket liveness floor so a stalled prompter resolves to a
-/// clean `IpcResponse::Cancelled` rather than a transport timeout.
-pub const DEFAULT_INTERACTIVE_UNLOCK_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Authorization policy for `GetApplicationSecret` calls targeting
 /// [`PORTAL_SECRET_NAMESPACE`] (ADR-0009 `[INV-IPC-02]`).
@@ -93,7 +96,7 @@ impl PortalPeerPolicy {
                     ));
                 };
                 let canonical = fs::canonicalize(&exe).unwrap_or(exe);
-                let is_trusted_system_portal = is_trusted_portal_binary(&canonical);
+                let is_trusted_system_portal = is_trusted_portal_binary(&canonical, Some(peer.pid));
                 let is_extra = extra_allowed.iter().any(|allowed| allowed == &canonical);
                 if is_trusted_system_portal || is_extra {
                     Ok(())
@@ -136,7 +139,7 @@ impl PortalPeerPolicy {
 /// is owned by `root` (`uid == 0`), and is neither group- nor world-writable.
 /// Prevents same-UID attackers from bypassing `VerifyPortalPeer` by copying a
 /// binary to `/tmp/xdg-desktop-portal-atrium`.
-fn is_trusted_portal_binary(canonical: &Path) -> bool {
+fn is_trusted_portal_binary(canonical: &Path, pid: Option<i32>) -> bool {
     let name_matches = canonical
         .file_name()
         .and_then(|n| n.to_str())
@@ -146,75 +149,21 @@ fn is_trusted_portal_binary(canonical: &Path) -> bool {
     if !name_matches {
         return false;
     }
-    let Ok(meta) = fs::metadata(canonical) else {
+    // Stat `/proc/<pid>/exe` directly when a PID is known so we inspect the
+    // running executable's actual inode even if the binary was replaced
+    // in-place (` (deleted)`).
+    let meta = pid
+        .filter(|&p| p > 0)
+        .and_then(|p| fs::metadata(format!("/proc/{p}/exe")).ok())
+        .or_else(|| fs::metadata(canonical).ok());
+    let Some(meta) = meta else {
         return false;
     };
     meta.is_file() && meta.uid() == 0 && (meta.mode() & 0o022) == 0
 }
 
-/// Policy controlling whether `NativeIpcServer` spawns `sigil-prompter` when
-/// `GetApplicationSecret` arrives while the vault is locked.
-#[derive(Clone, Debug)]
-pub struct InteractiveUnlockConfig {
-    /// When `false`, locked `GetApplicationSecret` calls fail closed
-    /// immediately without spawning a GUI prompt.
-    pub enabled: bool,
-    /// Explicit path to the prompter executable. When `None`, the server
-    /// resolves `SIGIL_PROMPTER`, a sibling `sigil-prompter`, then standard
-    /// system bin directories.
-    pub prompter_bin: Option<PathBuf>,
-    /// Require `WAYLAND_DISPLAY` or `DISPLAY` before spawning a prompter.
-    /// Defaults to `true` so SSH/headless sessions fail fast.
-    pub require_display: bool,
-    /// Maximum time to wait for the prompter process to unlock the vault.
-    pub timeout: Duration,
-}
-
-impl Default for InteractiveUnlockConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            prompter_bin: None,
-            require_display: true,
-            timeout: DEFAULT_INTERACTIVE_UNLOCK_TIMEOUT,
-        }
-    }
-}
-
-/// Resolves the `sigil-prompter` executable: `$SIGIL_PROMPTER`, then a sibling
-/// of the running binary, then `/usr/bin` and `/usr/local/bin`.
-pub fn resolve_prompter_bin() -> Option<PathBuf> {
-    if let Ok(env_path) = std::env::var("SIGIL_PROMPTER") {
-        if !env_path.is_empty() {
-            let p = PathBuf::from(env_path);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            let candidate = parent.join("sigil-prompter");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-
-    for standard_path in ["/usr/bin/sigil-prompter", "/usr/local/bin/sigil-prompter"] {
-        let p = PathBuf::from(standard_path);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-
-    None
-}
-
-/// Monotonic ids correlating log records of one connection / unlock flight.
+/// Monotonic id correlating log records of one connection.
 static NEXT_CONN_ID: AtomicU64 = AtomicU64::new(1);
-static NEXT_FLIGHT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Stable, secret-free name of a request for logs (never logs payloads).
 fn request_kind(req: &IpcRequest) -> &'static str {
@@ -245,378 +194,29 @@ fn response_kind(resp: &IpcResponse) -> &'static str {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum GraphicalDisplay {
-    /// `WAYLAND_DISPLAY` is already present in this process's environment.
-    Inherited,
-    /// Discovered a live Wayland compositor socket in `$XDG_RUNTIME_DIR` when
-    /// `sigil.service` was socket-activated before `graphical-session.target`.
-    WaylandSocket(std::ffi::OsString),
-}
-
-fn resolve_graphical_display() -> Option<GraphicalDisplay> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
-        || std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
-    {
-        return Some(GraphicalDisplay::Inherited);
-    }
-    sigil_vault::discover_live_wayland_socket().map(GraphicalDisplay::WaylandSocket)
-}
-
-/// Shared state for one active single-flight `sigil-prompter` session.
-///
-/// All concurrent callers waiting on the same locked vault share this flight:
-/// - If the user unlocks, every waiter receives `Unlocked`.
-/// - If the user dismisses/cancels, every waiter receives `Cancelled` once
-///   (no cascading second prompt!).
-/// - If one waiter disconnects (`Request.Close`), `waiters` decrements and the
-///   prompter stays alive for remaining waiters; only when the *last* waiter
-///   leaves (`waiters` reaches `0`) is `cancel_tx` signaled to terminate the
-///   prompter immediately.
-struct SharedFlight {
-    waiters: AtomicUsize,
-    done_rx: watch::Receiver<Option<UnlockOutcome>>,
-    cancel_tx: watch::Sender<bool>,
-}
-
-/// RAII guard tracking one active waiter on a [`SharedFlight`].
-struct WaiterGuard {
-    flight: Arc<SharedFlight>,
-}
-
-impl Drop for WaiterGuard {
-    fn drop(&mut self) {
-        if self.flight.waiters.fetch_sub(1, Ordering::AcqRel) == 1 {
-            let _ = self.flight.cancel_tx.send(true);
-        }
-    }
-}
-
-fn increment_nonzero(counter: &AtomicUsize) -> bool {
-    let mut current = counter.load(Ordering::Acquire);
-    while current > 0 {
-        match counter.compare_exchange_weak(
-            current,
-            current + 1,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => return true,
-            Err(actual) => current = actual,
-        }
-    }
-    false
-}
-
-/// Single-flight coordinator ensuring at most one interactive unlock prompt is
-/// active at a time across concurrent native IPC callers.
-struct UnlockCoordinator {
-    socket_path: PathBuf,
-    config: InteractiveUnlockConfig,
-    flight: Arc<StdMutex<Option<Arc<SharedFlight>>>>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UnlockOutcome {
-    /// Vault is now unlocked.
-    Unlocked,
-    /// Interactive prompting was attempted and the user dismissed/cancelled or
-    /// the prompt timed out without unlocking.
-    Cancelled,
-    /// Interactive prompting is disabled, headless, or no prompter binary is
-    /// available; callers should receive the non-interactive lock/desync code.
-    Unavailable,
-}
-
-impl UnlockCoordinator {
-    fn new(socket_path: PathBuf, config: InteractiveUnlockConfig) -> Self {
-        Self {
-            socket_path,
-            config,
-            flight: Arc::new(StdMutex::new(None)),
-        }
-    }
-
-    /// Join an existing interactive unlock flight or start a new one, racing
-    /// completion against this caller's socket EOF (`Request.Close`).
-    /// Returns `None` if this caller disconnected before completion.
-    async fn wait_for_unlock(
-        &self,
-        service: &SigilService,
-        stream: &UnixStream,
-        peer: PeerCredentials,
-    ) -> Option<UnlockOutcome> {
-        if !self.config.enabled {
-            return Some(UnlockOutcome::Unavailable);
-        }
-        let discovered_wayland = if self.config.require_display {
-            match resolve_graphical_display() {
-                Some(GraphicalDisplay::Inherited) => None,
-                Some(GraphicalDisplay::WaylandSocket(sock)) => Some(sock),
-                None => {
-                    debug!(
-                        "Native IPC interactive unlock skipped: no graphical display \
-                         (WAYLAND_DISPLAY / DISPLAY unset and no wayland-* socket in XDG_RUNTIME_DIR)"
-                    );
-                    return Some(UnlockOutcome::Unavailable);
-                }
-            }
-        } else {
-            None
-        };
-        let Some(prompter_bin) = self
-            .config
-            .prompter_bin
-            .clone()
-            .or_else(resolve_prompter_bin)
-        else {
-            warn!(
-                "Native IPC interactive unlock unavailable: sigil-prompter binary not found \
-                 in $SIGIL_PROMPTER, sibling directory, or standard bin paths"
-            );
-            return Some(UnlockOutcome::Unavailable);
-        };
-
-        let flight = self.join_or_start_flight(service.clone(), prompter_bin, discovered_wayland);
-        let _guard = WaiterGuard {
-            flight: Arc::clone(&flight),
-        };
-        let mut rx = flight.done_rx.clone();
-
-        tokio::select! {
-            outcome = wait_flight_result(&mut rx) => Some(outcome),
-            _ = wait_for_peer_disconnect(stream) => {
-                debug!(
-                    "Peer pid {} disconnected while waiting for interactive unlock",
-                    peer.pid
-                );
-                None
-            }
-        }
-    }
-
-    fn join_or_start_flight(
-        &self,
-        service: SigilService,
-        prompter_bin: PathBuf,
-        discovered_wayland: Option<std::ffi::OsString>,
-    ) -> Arc<SharedFlight> {
-        let mut slot = self.flight.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = slot.as_ref() {
-            let not_done = existing.done_rx.borrow().is_none();
-            if not_done && increment_nonzero(&existing.waiters) {
-                debug!(
-                    waiters = existing.waiters.load(Ordering::Acquire),
-                    "joined in-flight interactive unlock"
-                );
-                return Arc::clone(existing);
-            }
-        }
-
-        let (done_tx, done_rx) = watch::channel(None);
-        let (cancel_tx, cancel_rx) = watch::channel(false);
-        let flight = Arc::new(SharedFlight {
-            waiters: AtomicUsize::new(1),
-            done_rx,
-            cancel_tx,
-        });
-        *slot = Some(Arc::clone(&flight));
-
-        let flight_slot = Arc::clone(&self.flight);
-        let flight_ref = Arc::clone(&flight);
-        let socket_path = self.socket_path.clone();
-        let timeout = self.config.timeout;
-        let flight_id = NEXT_FLIGHT_ID.fetch_add(1, Ordering::Relaxed);
-        let flight_span = tracing::info_span!("unlock.flight", flight = flight_id);
-
-        tokio::spawn(
-            async move {
-                let started = Instant::now();
-                let outcome = run_single_flight_prompter(
-                    service,
-                    socket_path,
-                    prompter_bin,
-                    discovered_wayland,
-                    timeout,
-                    cancel_rx,
-                )
-                .await;
-
-                // Clear slot before broadcasting so any subsequent caller after
-                // this batch starts a fresh flight cleanly.
-                {
-                    let mut guard = flight_slot.lock().unwrap_or_else(|e| e.into_inner());
-                    if guard
-                        .as_ref()
-                        .is_some_and(|current| Arc::ptr_eq(current, &flight_ref))
-                    {
-                        *guard = None;
-                    }
-                }
-                info!(
-                    outcome = ?outcome,
-                    elapsed_ms = started.elapsed().as_millis() as u64,
-                    "interactive unlock flight finished"
-                );
-                let _ = done_tx.send(Some(outcome));
-            }
-            .instrument(flight_span),
-        );
-
-        flight
-    }
-}
-
-async fn wait_flight_result(rx: &mut watch::Receiver<Option<UnlockOutcome>>) -> UnlockOutcome {
-    loop {
-        if let Some(outcome) = *rx.borrow_and_update() {
-            return outcome;
-        }
-        if rx.changed().await.is_err() {
-            return UnlockOutcome::Cancelled;
-        }
-    }
-}
-
-async fn run_single_flight_prompter(
-    service: SigilService,
-    socket_path: PathBuf,
-    prompter_bin: PathBuf,
-    discovered_wayland: Option<std::ffi::OsString>,
-    timeout: Duration,
-    mut cancel_rx: watch::Receiver<bool>,
-) -> UnlockOutcome {
-    if !service.is_locked().await {
-        return UnlockOutcome::Unlocked;
-    }
-    if *cancel_rx.borrow() {
-        return UnlockOutcome::Cancelled;
-    }
-
-    info!(
-        "Vault locked during GetApplicationSecret; spawning prompter {:?}",
-        prompter_bin
-    );
-    let mut cmd = tokio::process::Command::new(&prompter_bin);
-    // Bind the prompter explicitly to this daemon's socket so custom
-    // `--socket-path` / isolated instances always receive the unlock frame.
-    cmd.env("SIGIL_SOCKET_PATH", &socket_path);
-    if let Some(ref wayland_display) = discovered_wayland {
-        cmd.env("WAYLAND_DISPLAY", wayland_display);
-    }
-    cmd.kill_on_drop(true);
-
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(e) => {
-            warn!("Failed to spawn sigil-prompter {:?}: {}", prompter_bin, e);
-            return UnlockOutcome::Unavailable;
-        }
-    };
-
-    debug!(prompter_pid = child.id(), "sigil-prompter spawned");
-
-    let start = Instant::now();
-    let mut unlocked = false;
-    let mut reason = "timeout";
-
-    while start.elapsed() < timeout {
-        if *cancel_rx.borrow() {
-            debug!("All interactive unlock waiters disconnected; terminating sigil-prompter");
-            reason = "all_waiters_disconnected";
-            break;
-        }
-        if !service.is_locked().await {
-            unlocked = true;
-            reason = "vault_unlocked";
-            break;
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                unlocked = !service.is_locked().await;
-                reason = "prompter_exited";
-                debug!(%status, unlocked, "sigil-prompter exited");
-                break;
-            }
-            Ok(None) => {}
-            Err(e) => {
-                debug!("Failed to poll sigil-prompter exit status: {}", e);
-                unlocked = !service.is_locked().await;
-                reason = "prompter_wait_failed";
-                break;
-            }
-        }
-        tokio::select! {
-            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
-            _ = cancel_rx.changed() => {}
-        }
-    }
-
-    if !unlocked {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-        // Final check in case unlock raced with timeout/exit (only if not cancelled).
-        if !*cancel_rx.borrow() {
-            unlocked = !service.is_locked().await;
-        }
-    } else {
-        // Give a self-closing prompter a brief grace window to exit cleanly;
-        // if the vault was unlocked externally (PAM/CLI), kill and reap the
-        // stale prompter so no orphaned window or zombie survives.
-        let grace = Instant::now();
-        let mut reaped = false;
-        while grace.elapsed() < Duration::from_millis(200) {
-            match child.try_wait() {
-                Ok(Some(_)) => {
-                    reaped = true;
-                    break;
-                }
-                Ok(None) => tokio::time::sleep(Duration::from_millis(20)).await,
-                Err(_) => break,
-            }
-        }
-        if !reaped {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-        }
-    }
-
-    debug!(
-        reason,
-        unlocked,
-        waited_ms = start.elapsed().as_millis() as u64,
-        "interactive unlock wait ended"
-    );
-    if unlocked {
-        UnlockOutcome::Unlocked
-    } else {
-        UnlockOutcome::Cancelled
-    }
-}
-
 fn get_systemd_listener() -> Option<UnixListener> {
-    if let Ok(pid_str) = std::env::var("LISTEN_PID") {
-        if let Ok(pid) = pid_str.parse::<u32>() {
-            if pid != std::process::id() {
-                return None;
-            }
-        }
+    let pid_str = std::env::var("LISTEN_PID").ok()?;
+    let pid = pid_str.parse::<u32>().ok()?;
+    if pid != std::process::id() {
+        return None;
     }
-    if let Ok(fds_str) = std::env::var("LISTEN_FDS") {
-        if let Ok(fds) = fds_str.parse::<usize>() {
-            if fds >= 1 {
-                // SD_LISTEN_FDS_START is 3
-                let raw_fd = 3;
-                unsafe {
-                    use std::os::unix::io::FromRawFd;
-                    let std_listener = std::os::unix::net::UnixListener::from_raw_fd(raw_fd);
-                    std_listener.set_nonblocking(true).ok()?;
-                    return UnixListener::from_std(std_listener).ok();
-                }
-            }
-        }
+    let fds_str = std::env::var("LISTEN_FDS").ok()?;
+    let fds = fds_str.parse::<usize>().ok()?;
+    if fds < 1 {
+        return None;
     }
-    None
+    // SD_LISTEN_FDS_START is 3. Mark FD_CLOEXEC immediately so child processes
+    // (such as `sigil-prompter`) never inherit the listening socket fd.
+    let raw_fd = 3;
+    unsafe {
+        if libc::fcntl(raw_fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+            return None;
+        }
+        use std::os::unix::io::FromRawFd;
+        let std_listener = std::os::unix::net::UnixListener::from_raw_fd(raw_fd);
+        std_listener.set_nonblocking(true).ok()?;
+        UnixListener::from_std(std_listener).ok()
+    }
 }
 
 struct ConnectionPolicy {
@@ -629,6 +229,7 @@ pub struct NativeIpcServer {
     socket_path: PathBuf,
     service: SigilService,
     interactive_unlock: InteractiveUnlockConfig,
+    prompter_coordinator: Option<Arc<dyn UnlockCoordinator>>,
     portal_peer_policy: PortalPeerPolicy,
     max_connections: usize,
     frame_read_timeout: Duration,
@@ -641,6 +242,7 @@ impl NativeIpcServer {
             socket_path,
             service,
             interactive_unlock: InteractiveUnlockConfig::default(),
+            prompter_coordinator: None,
             portal_peer_policy: PortalPeerPolicy::AnySameUid,
             max_connections: MAX_CONCURRENT_CONNECTIONS,
             frame_read_timeout: DEFAULT_FRAME_READ_TIMEOUT,
@@ -659,6 +261,14 @@ impl NativeIpcServer {
     /// display check, and timeout).
     pub fn with_interactive_unlock_config(mut self, config: InteractiveUnlockConfig) -> Self {
         self.interactive_unlock = config;
+        self
+    }
+
+    /// Share an externally constructed [`UnlockCoordinator`] (e.g., a
+    /// [`PrompterCoordinator`] shared with the D-Bus Secret Service so both
+    /// protocols share a single-flight prompter and crash cooldown).
+    pub fn with_prompter_coordinator(mut self, coordinator: Arc<dyn UnlockCoordinator>) -> Self {
+        self.prompter_coordinator = Some(coordinator);
         self
     }
 
@@ -695,6 +305,21 @@ impl NativeIpcServer {
                 if !parent.exists() {
                     fs::create_dir_all(parent)?;
                     fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+                } else {
+                    let meta = fs::symlink_metadata(parent)?;
+                    if meta.file_type().is_symlink() {
+                        return Err(SigilError::Io(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!(
+                                "refusing to bind socket inside symlink directory {}",
+                                parent.display()
+                            ),
+                        )));
+                    }
+                    let euid = unsafe { libc::geteuid() };
+                    if meta.uid() == euid && (meta.mode() & 0o077) != 0 {
+                        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+                    }
                 }
             }
 
@@ -711,10 +336,13 @@ impl NativeIpcServer {
             l
         };
 
-        let coordinator = Arc::new(UnlockCoordinator::new(
-            self.socket_path.clone(),
-            self.interactive_unlock,
-        ));
+        let coordinator: Arc<dyn UnlockCoordinator> =
+            self.prompter_coordinator.unwrap_or_else(|| {
+                Arc::new(PrompterCoordinator::new(
+                    Some(self.socket_path.clone()),
+                    self.interactive_unlock,
+                ))
+            });
         let policy = Arc::new(ConnectionPolicy {
             portal_peer_policy: self.portal_peer_policy,
             frame_read_timeout: self.frame_read_timeout,
@@ -911,7 +539,7 @@ async fn handle_get_application_secret(
     peer: PeerCredentials,
     policy: &ConnectionPolicy,
     service: &SigilService,
-    coordinator: &UnlockCoordinator,
+    coordinator: &dyn UnlockCoordinator,
     query: SecretQuery,
 ) -> Option<IpcResponse> {
     if let Err(reason) = policy.portal_peer_policy.authorize(&query.namespace, peer) {
@@ -937,7 +565,19 @@ async fn handle_get_application_secret(
         return Some(IpcResponse::Desynced);
     }
 
-    let outcome = coordinator.wait_for_unlock(service, stream, peer).await?;
+    let outcome = coordinator
+        .wait_for_unlock(
+            service,
+            None,
+            Box::pin(async {
+                wait_for_peer_disconnect(stream).await;
+                debug!(
+                    "Peer pid {} disconnected while waiting for interactive unlock",
+                    peer.pid
+                );
+            }),
+        )
+        .await?;
 
     Some(match outcome {
         UnlockOutcome::Unlocked => match service.derive_app_secret(&ns, &subj, &purp).await {
@@ -950,6 +590,13 @@ async fn handle_get_application_secret(
                 IpcResponse::Desynced
             } else {
                 IpcResponse::Cancelled
+            }
+        }
+        UnlockOutcome::PrompterFailed => {
+            if service.lock_state().await == LockState::Desynced {
+                IpcResponse::Desynced
+            } else {
+                IpcResponse::Error("interactive unlock prompter exited abnormally".into())
             }
         }
         UnlockOutcome::Unavailable => locked_or_desynced_response(service).await,
@@ -967,7 +614,7 @@ async fn locked_or_desynced_response(service: &SigilService) -> IpcResponse {
 async fn handle_connection(
     mut stream: UnixStream,
     service: SigilService,
-    coordinator: Arc<UnlockCoordinator>,
+    coordinator: Arc<dyn UnlockCoordinator>,
     policy: Arc<ConnectionPolicy>,
 ) -> Result<()> {
     let peer = match check_peer_credentials(&stream) {
@@ -1024,11 +671,7 @@ async fn handle_connection(
             IpcRequest::UnlockWithPassword { password } => {
                 match service.unlock_with_password(password.as_str()).await {
                     Ok(_) => IpcResponse::Success,
-                    Err(SigilError::AuthenticationRequired(ref msg))
-                        if msg.contains("desynchronized") =>
-                    {
-                        IpcResponse::Desynced
-                    }
+                    Err(SigilError::Desynced) => IpcResponse::Desynced,
                     Err(e) => IpcResponse::Error(e.to_string()),
                 }
             }
@@ -1078,7 +721,7 @@ async fn handle_connection(
                     peer,
                     &policy,
                     &service,
-                    &coordinator,
+                    coordinator.as_ref(),
                     SecretQuery {
                         namespace,
                         subject,
@@ -1100,15 +743,21 @@ async fn handle_connection(
             "request handled"
         );
 
-        if tokio::time::timeout(
+        match tokio::time::timeout(
             policy.frame_write_timeout,
             write_response(&mut stream, &resp),
         )
         .await
-        .is_err()
         {
-            debug!("Timed out writing response to pid {}", peer.pid);
-            break;
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                debug!("Failed writing response to pid {}: {}", peer.pid, e);
+                break;
+            }
+            Err(_) => {
+                debug!("Timed out writing response to pid {}", peer.pid);
+                break;
+            }
         }
     }
 
@@ -1657,7 +1306,7 @@ mod tests {
         // rejected even when named `xdg-desktop-portal-atrium`.
         if unsafe { libc::geteuid() } != 0 {
             assert!(
-                !is_trusted_portal_binary(&spoof),
+                !is_trusted_portal_binary(&spoof, None),
                 "user-owned binary named xdg-desktop-portal-atrium must not be trusted"
             );
         }
@@ -2051,5 +1700,69 @@ mod tests {
             response_kind(&IpcResponse::Error("secret detail".into())),
             "error"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_crashing_prompter_returns_error_and_triggers_cooldown() {
+        let _watchdog = sigil_test_support::Watchdog::arm(
+            "test_crashing_prompter_returns_error_and_triggers_cooldown",
+            WATCHDOG_BUDGET,
+        );
+        let temp_dir = unique_temp_dir("crashing_prompter_cooldown");
+        let sock_path = temp_dir.join("native.sock");
+        let spawn_log = temp_dir.join("spawns.log");
+        let store = FileVaultStore::new(temp_dir.clone());
+        store.initialize_with_password("test-pass").unwrap();
+        let service = SigilService::new(store);
+
+        let script = format!(
+            "#!/bin/sh\nprintf 'spawn\\n' >> '{}'\nexit 1\n",
+            spawn_log.display()
+        );
+        let fake_prompter = write_script(&temp_dir, "crash-prompter.sh", &script);
+        let server = NativeIpcServer::new(sock_path.clone(), service)
+            .with_interactive_unlock_config(InteractiveUnlockConfig {
+                enabled: true,
+                prompter_bin: Some(fake_prompter),
+                require_display: false,
+                timeout: Duration::from_secs(5),
+            });
+        tokio::spawn(async move {
+            let _ = server.run().await;
+        });
+        wait_for_socket(&sock_path).await;
+
+        for attempt in 1..=2 {
+            let mut stream = UnixStream::connect(&sock_path).await.unwrap();
+            write_request(
+                &mut stream,
+                &IpcRequest::GetApplicationSecret {
+                    namespace: PORTAL_SECRET_NAMESPACE.into(),
+                    subject: "com.google.Chrome".into(),
+                    purpose: "master-secret".into(),
+                },
+            )
+            .await
+            .unwrap();
+            let resp = tokio::time::timeout(Duration::from_secs(5), read_response(&mut stream))
+                .await
+                .expect("must not time out")
+                .unwrap();
+            assert!(
+                matches!(resp, IpcResponse::Error(_)),
+                "attempt {attempt}: crashing prompter must report Error (not Cancelled), got {resp:?}"
+            );
+        }
+
+        let spawns = std::fs::read_to_string(&spawn_log)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        assert_eq!(
+            spawns, 1,
+            "second request within crash cooldown must not respawn the broken prompter"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

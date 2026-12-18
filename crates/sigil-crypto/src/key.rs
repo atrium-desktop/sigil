@@ -36,29 +36,15 @@ impl MasterKey {
     }
 
     pub fn from_hex(hex_str: &str) -> Result<Self> {
-        let trimmed = hex_str.trim();
-        if trimmed.len() != MASTER_KEY_LEN * 2 {
-            return Err(CryptoError::CryptoFailure(format!(
-                "Invalid hex key length: expected {}, got {}",
-                MASTER_KEY_LEN * 2,
-                trimmed.len()
-            )));
-        }
-        let mut bytes = [0u8; MASTER_KEY_LEN];
-        for i in 0..MASTER_KEY_LEN {
-            bytes[i] = u8::from_str_radix(&trimmed[i * 2..i * 2 + 2], 16)
-                .map_err(|e| CryptoError::CryptoFailure(format!("Invalid hex string: {e}")))?;
-        }
-        Ok(Self(bytes))
+        let mut decoded = sigil_types::decode_hex(hex_str.trim())
+            .map_err(|e| CryptoError::CryptoFailure(format!("Invalid hex string: {e}")))?;
+        let key = Self::from_slice(&decoded);
+        decoded.zeroize();
+        key
     }
 
-    pub fn to_hex(&self) -> String {
-        let mut s = String::with_capacity(MASTER_KEY_LEN * 2);
-        for byte in &self.0 {
-            use std::fmt::Write;
-            let _ = write!(&mut s, "{:02x}", byte);
-        }
-        s
+    pub fn to_hex(&self) -> sigil_types::SecretString {
+        sigil_types::SecretString::new(sigil_types::encode_hex(&self.0))
     }
 
     pub fn as_bytes(&self) -> &[u8; MASTER_KEY_LEN] {
@@ -88,8 +74,12 @@ unsafe impl Sync for LockedKeyBox {}
 
 impl LockedKeyBox {
     pub fn new(key: &MasterKey) -> Self {
-        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) as usize };
-        let page_size = if page_size == 0 { 4096 } else { page_size };
+        let raw_page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        let page_size = if raw_page_size > 0 {
+            raw_page_size as usize
+        } else {
+            4096
+        };
 
         let ptr = unsafe {
             libc::mmap(

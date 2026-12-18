@@ -11,7 +11,7 @@ sigil-types = { path = "../sigil-types" }
 sigil-vault = { path = "../sigil-vault" }
 zbus = { workspace = true }
 futures-util = { workspace = true }
-tokio = { workspace = true, features = ["sync", "time"] }
+tokio = { workspace = true, features = ["sync", "time", "rt"] }
 serde = { workspace = true, features = ["derive"] }
 zeroize = { workspace = true, features = ["derive"] }
 tracing = { workspace = true }
@@ -22,4 +22,3 @@ cbc = { workspace = true }
 hkdf = { workspace = true }
 sha2 = { workspace = true }
 num-bigint = { workspace = true }
-num-traits = { workspace = true }

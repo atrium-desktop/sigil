@@ -100,6 +100,14 @@ async fn test_dbus_prompt_lifecycle_dismiss_and_complete() {
         panic!("Result must be an array");
     }
 
+    // 3b. Regression guard: Prompt.Dismiss must emit Completed at most once (no duplicate signal).
+    let duplicate =
+        tokio::time::timeout(std::time::Duration::from_millis(120), signal_stream.next()).await;
+    assert!(
+        duplicate.is_err(),
+        "Dismiss must not emit a duplicate Completed signal"
+    );
+
     // 4. Prompt object should now be deregistered from ObjectServer
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
     let after_dismiss = client_conn
@@ -175,4 +183,124 @@ async fn test_dbus_prompt_lifecycle_dismiss_and_complete() {
     } else {
         panic!("Result must be an array");
     }
+}
+
+#[tokio::test]
+async fn test_dbus_prompt_owner_isolation_and_disconnect_reaping() {
+    let _t = begin(
+        "secret_service::prompt_lifecycle::test_dbus_prompt_owner_isolation_and_disconnect_reaping",
+    );
+    let Some(bus) = private_bus() else {
+        return;
+    };
+    let scratch = TestDir::new("prompt-owner-reap");
+    let dir = scratch.path().to_path_buf();
+
+    let store = FileVaultStore::new(dir);
+    store.initialize_with_password("vault-pass-123").unwrap();
+    let service = SigilService::new(store);
+
+    let secret_service = SecretServiceDbus::new(service);
+    let prompts = secret_service.prompts.clone();
+    let bus_name = format!("com.example.SigilPromptOwnerTest{}", std::process::id());
+    let service_path = "/org/freedesktop/secrets";
+
+    let server_conn = zbus::connection::Builder::address(bus.address())
+        .unwrap()
+        .name(bus_name.clone())
+        .unwrap()
+        .serve_at(service_path, secret_service)
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+
+    sigil_dbus_secrets::spawn_prompt_reaper(server_conn.clone(), prompts.clone());
+
+    let peer_a = zbus::connection::Builder::address(bus.address())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let peer_b = zbus::connection::Builder::address(bus.address())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+
+    let item_path =
+        OwnedObjectPath::try_from("/org/freedesktop/secrets/collection/login/test_item").unwrap();
+
+    // Peer A opens a dynamic prompt via Service.Unlock().
+    let reply = peer_a
+        .call_method(
+            Some(bus_name.as_str()),
+            service_path,
+            Some("org.freedesktop.Secret.Service"),
+            "Unlock",
+            &(vec![item_path],),
+        )
+        .await
+        .unwrap();
+    let (_, prompt_path): (Vec<OwnedObjectPath>, OwnedObjectPath) =
+        reply.body().deserialize().unwrap();
+
+    // Peer B must be denied from triggering or dismissing Peer A's prompt.
+    let hijack_prompt = peer_b
+        .call_method(
+            Some(bus_name.as_str()),
+            prompt_path.as_str(),
+            Some("org.freedesktop.Secret.Prompt"),
+            "Prompt",
+            &("",),
+        )
+        .await;
+    assert!(
+        hijack_prompt.is_err(),
+        "Non-owner peer must not be allowed to start another peer's prompt"
+    );
+
+    let hijack_dismiss = peer_b
+        .call_method(
+            Some(bus_name.as_str()),
+            prompt_path.as_str(),
+            Some("org.freedesktop.Secret.Prompt"),
+            "Dismiss",
+            &(),
+        )
+        .await;
+    assert!(
+        hijack_dismiss.is_err(),
+        "Non-owner peer must not be allowed to dismiss another peer's prompt"
+    );
+
+    // Dropping Peer A disconnects it from the bus -> prompt reaper must remove
+    // the exported prompt object and clear it from `prompts`.
+    drop(peer_a);
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        if prompts.read().await.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Prompt reaper did not clean up departed peer's prompt in time"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    let after_reap = peer_b
+        .call_method(
+            Some(bus_name.as_str()),
+            prompt_path.as_str(),
+            Some("org.freedesktop.Secret.Prompt"),
+            "Dismiss",
+            &(),
+        )
+        .await;
+    assert!(
+        after_reap.is_err(),
+        "Reaped prompt must no longer be exported on ObjectServer"
+    );
 }

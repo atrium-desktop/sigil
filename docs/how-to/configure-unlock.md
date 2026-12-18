@@ -93,9 +93,10 @@ Screen lockers unlock an active desktop session where the daemon and socket are 
 ```pam
 #%PAM-1.0
 # Fast-path: authenticate triggers pam_sigil.so which unlocks native.sock immediately
-auth       sufficient   pam_unix.so try_first_pass
-auth       optional     pam_sigil.so
-account    include      system-login
+auth       [success=1 default=ignore]  pam_unix.so try_first_pass
+auth       default=die                 pam_deny.so
+auth       optional                    pam_sigil.so
+account    include                     system-login
 ```
 
 When you enter your password to dismiss the screen lock, `pam_sigil.so` transmits the verified token directly across `/run/user/<uid>/sigil/native.sock` in volatile memory before the compositor reveals the desktop.
@@ -108,7 +109,7 @@ When you enter your password to dismiss the screen lock, `pam_sigil.so` transmit
 - **System Accounts Bypassed**: Accounts with `UID < 1000` or `UID == 65534` (e.g. `systemd-coredump`, `cron`, `nobody`) are skipped immediately without socket access.
 - **Kernel UID Isolation & PAM Authorization**: Every IPC connection is verified via `SO_PEERCRED`. Only the target user (`ucred.uid == my_uid`) and authorized system login hosts (root / UID 0 executing PAM) can access the native socket; cross-user access is strictly denied.
 - **Transient Memory Zeroization**: PAM stashed credentials carry cryptographic memory zeroization callbacks and are immediately wiped after `open_session`.
-- **Session Eviction**: When a user switches seats or locks the workstation, `sigil` intercepts logind's `Lock` and `Active=false` properties and immediately zeroes out `VolumeKey` and all cached decrypted secrets in RAM.
+- **Session Eviction**: When the user locks the workstation or the system prepares for sleep, `sigil` intercepts logind's `Session.Lock`, `Session.LockedHint`, and `Manager.PrepareForSleep` events and immediately zeroes out `VolumeKey` and all cached decrypted secrets in RAM.
 
 ---
 
@@ -129,7 +130,8 @@ ExecStart=/usr/bin/sigil --password-file %d/vault_password
 ### Method 2: Environment Variable
 
 ```ini
-# ~/.config/systemd/user/sigil.service.d/override.conf [Service]
+# ~/.config/systemd/user/sigil.service.d/override.conf
+[Service]
 Environment="SIGIL_PASSWORD=your_device_provisioning_key"
 ```
 

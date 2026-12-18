@@ -17,12 +17,14 @@ Sigil organizes its Cargo workspace into five concentric layers ([ADR-0006](../.
 │   └── crates/sigil-pam        (pam_sigil.so：纯同步、零 Crypto、零 Tokio 依赖) │
 ├────────────────────────────────────────────────────────────────────────────────┤
 │ Layer 3: Inbound & Outbound Protocol Adapters (协议适配器与客户端 SDK 层)      │
-│   ├── crates/sigil-ipc-server (Native Unix Socket 服务端适配器 + systemd 激活) │
+│   ├── crates/sigil-ipc-server (Native Unix Socket 服务端、systemd 激活与       │
+│   │                            PrompterCoordinator 单飞弹窗协调器)             │
 │   ├── crates/sigil-dbus-secrets (org.freedesktop.secrets 适配器 + DH/AES 会话) │
 │   └── crates/sigil-client     (Native IPC 客户端 SDK：支持 sync 与 async 特性) │
 ├────────────────────────────────────────────────────────────────────────────────┤
 │ Layer 2: Vault Engine & Wire Framing (核心金库引擎与传输帧协议层 - 互不依赖)   │
-│   ├── crates/sigil-vault      (多槽位信封存储 FileStore + 内存态 SigilService) │
+│   ├── crates/sigil-vault      (多槽位信封存储 FileStore + SigilService +       │
+│   │                            UnlockCoordinator 纯领域端口)                   │
 │   └── crates/sigil-ipc        (纯 Wire 协议、帧编解码、SO_PEERCRED、路径解析)  │
 ├────────────────────────────────────────────────────────────────────────────────┤
 │ Layer 1: Vault Cryptography (现代金库密码学内核层)                             │
@@ -65,16 +67,16 @@ Sigil organizes its Cargo workspace into five concentric layers ([ADR-0006](../.
 - **Enforcement**: The vault payload is encrypted with an independent 256-bit `VolumeKey`. Changing a password or rotating an unlock slot only re-encrypts the envelope key slot, executing in $O(1)$ time with zero risk to existing secrets ([ADR-0002](../../adr/0002-industrial-grade-zero-friction-desktop-lifecycle-and-envelope-vault.md)).
 
 ### 2.5 Session-Bound Automatic Eviction
-- **Red-Line**: Master key material must NEVER remain resident in memory when the user locks their screen or switches sessions.
-- **Enforcement**: The daemon subscribes to `org.freedesktop.login1` signals (`Session.Lock`, `Active=false`). The master key is immediately zeroized upon receipt of lock or deactivation signals, requiring transparent PAM or prompter re-unlock on return.
+- **Red-Line**: Master key material must NEVER remain resident in memory when the user locks their screen or suspends the system.
+- **Enforcement**: The daemon subscribes to `org.freedesktop.login1` signals (`Session.Lock`, `Session.LockedHint`, `Manager.PrepareForSleep`). The master key is immediately zeroized upon screen lock or suspend, requiring transparent PAM or prompter re-unlock on return.
 
 ---
 
 ## 3. Crate Addition and Dependency Rules
 
 1. **Acyclic Dependency Invariant**: No lower-layer crate (`sigil-types`, `sigil-crypto`, `sigil-vault`, `sigil-ipc`) may ever depend on an upper-layer crate (`sigil`, `sigil-ipc-server`, `sigil-dbus-secrets`, `sigil-prompter`, `sigil-pam`).
-2. **Vault Independence**: `sigil-vault` must remain independent of GTK, Wayland, or interactive UI presentation libraries.
+2. **Vault Independence**: `sigil-vault` must remain independent of Optics, Wayland client libraries, or interactive UI rendering stacks.
 3. **Headless Operability**: All core cryptographic and vault operations must execute in purely headless environments.
 4. **Zero-Async PAM & Prompter ([INV-ARCH-03])**: `sigil-pam` and `sigil-prompter` must never link or depend on Tokio or asynchronous reactor engines.
-5. **D-Bus Session Crypto Isolation ([INV-ARCH-04])**: Legacy D-Bus RFC 2631 Diffie-Hellman and AES-128-CBC session cryptography must remain strictly encapsulated inside `sigil-dbus-secrets`.
+5. **D-Bus Session Crypto Isolation ([INV-ARCH-04])**: Legacy D-Bus RFC 2409 Diffie-Hellman and AES-128-CBC session cryptography must remain strictly encapsulated inside `sigil-dbus-secrets`.
 6. **Transport Decoupling ([INV-ARCH-05])**: `sigil-vault` and `sigil-crypto` must never depend on network socket runtimes (`tokio::net`) or wire framing (`sigil-ipc`). Listening sockets belong exclusively in Layer 3 adapters (`sigil-ipc-server`).

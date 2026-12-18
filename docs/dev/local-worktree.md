@@ -11,7 +11,7 @@ tagged Git source can be iterated on this way. Today the only such sibling is
 **Optics**, so the concrete setup below is written for `../optics`.
 
 Contributors who change only Sigil do not need a local worktree; they follow
-[Setup](setup.md).
+[Development Guide](development.md).
 
 ## Why a Local Worktree
 
@@ -199,7 +199,7 @@ In `projects/sigil/` (primary worktree, no local `.cargo/config.toml`):
 ```bash
 cd ../sigil
 git pull --ff-only
-git merge --squash dev
+git merge --squash local
 
 # Update the Optics tag in Cargo.toml (and .github/workflows/*.yml OPTICS_TAG)
 # to vX.Y.Z, then regenerate the canonical lockfile against the published tag:

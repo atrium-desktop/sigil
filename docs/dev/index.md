@@ -8,8 +8,7 @@ Welcome to the `sigil` developer and contributor documentation. This section for
 
 | Guide | Description |
 | :--- | :--- |
-| **[Developer Setup](setup.md)** | Quick-start dependency installation and environment setup. |
-| **[Development Guide](development.md)** | Full build workflows, daemon execution, environment variables, and `secret-tool` debugging. |
+| **[Development Guide](development.md)** | Prerequisites, build workflows, daemon execution, environment variables, and `secret-tool` debugging. |
 | **[Testing Guide](testing.md)** | Unit / integration / end-to-end tiers, nextest, watchdogs, CPU-idle assertions, and debugging hung tests. |
 | **[Observability](observability.md)** | Log configuration (`RUST_LOG`, `SIGIL_LOG_FORMAT=json`), level discipline, spans, and the IPC event catalogue. |
 | **[Acceptance Testing](acceptance.md)** | End-to-end human and system verification procedures for user journeys and releases. |
@@ -20,7 +19,7 @@ Welcome to the `sigil` developer and contributor documentation. This section for
 
 ## 2. System Architecture Blueprint
 
-- **[Subsystem Architecture](subsystems.md)**: The authoritative living blueprint of all seven crates in the workspace (`sigil-core`, `sigil-ipc`, `sigil-client`, `sigil-secret-service`, `sigil`, `sigil-prompter`, `sigil-pam`), domain data flows, and security lifecycles.
+- **[Subsystem Architecture](subsystems.md)**: The authoritative living blueprint of all 10 production crates across 5 concentric layers (`sigil-types`, `sigil-crypto`, `sigil-vault`, `sigil-ipc`, `sigil-ipc-server`, `sigil-dbus-secrets`, `sigil-client`, `sigil`, `sigil-prompter`, `sigil-pam`), domain data flows, and security lifecycles.
 
 ---
 

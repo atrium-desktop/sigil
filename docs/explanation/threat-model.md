@@ -64,9 +64,9 @@ This threat model defines the assets, trust boundaries, attacker capabilities, p
 - **Defense**: When the screen is locked, `systemd-logind` broadcasts `org.freedesktop.login1.Session.Lock`. `sigil` instantly zeroizes the `VolumeKey` and wipes all decrypted memory caches.
 - **Result**: While the user is away, the system state in memory is cryptographically equivalent to a freshly booted, locked machine.
 
-### Fast User Switching & Multi-Tenant Snooping
+### Screen Lock, Suspend & Multi-Tenant Snooping
 - **Defense**:
-  1. `sigil` monitors the `Active` session attribute. When switching desktop sessions (`Active=false`), keys are immediately purged from RAM.
+  1. `sigil` monitors `Session.Lock`, `Session.LockedHint`, and `Manager.PrepareForSleep`. On screen lock or suspend, keys are immediately purged from RAM.
   2. IPC sockets reside in `/run/user/<uid>/` (mode `0700`).
   3. The daemon verifies `SO_PEERCRED` on every IPC connection, blocking any cross-user attempts with immediate termination.
   4. System accounts (`uid < 1000`) are bypassed by `pam_sigil.so`.

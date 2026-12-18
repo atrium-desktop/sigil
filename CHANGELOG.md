@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.4.6] - 2026-12-18
+
+### Changed
+- **Unified Single-Flight Interactive Unlock (`sigil-vault`, `sigil-ipc-server`, `sigil-dbus-secrets`)**: Introduced a transport- and UI-agnostic `UnlockCoordinator` / `UnlockOutcome` port in Layer 2 (`crates/sigil-vault/src/unlock.rs`) implemented by a shared `PrompterCoordinator` (`crates/sigil-ipc-server/src/prompter.rs`) used by both Native IPC and D-Bus Secret Service. Concurrent unlock requests across protocols now share a single `sigil-prompter` window, abnormal prompter exits trigger a 5-second crash cooldown to prevent fork/log storms, and cancelling one waiter keeps the shared prompter alive for remaining waiters.
+- **Hardened `logind` Lock & Suspend Handling (`sigil`)**: Subscribes to `Session.Lock`, `Session.LockedHint == true`, and system-wide `Manager.PrepareForSleep(true)` (with a `delay` sleep inhibitor) to wipe master keys on screen lock and suspend/hibernate, watches `User.Display` to rebind across graphical session restarts under `user@UID.service`, and stops locking on `Session.Active == false` (VT switch) where no matching PAM unlock occurs.
+- **Workspace & Packaging Hygiene**: Narrowed default features on `tokio` and `zbus`, removed unused `num-traits` and per-crate dependencies, updated project URLs to `atrium-desktop/sigil`, removed obsolete files (`AGENTS.md`, `docs/adr/template.md`, `docs/dev/setup.md`, `systemd/user/org.freedesktop.secrets.service`), and cleaned up `.github/workflows/release.yml` archive packaging.
+
+### Fixed
+- **D-Bus Dynamic Prompt Reaping (`sigil-dbus-secrets`)**: Added `PromptMap` and `spawn_prompt_reaper` watching `org.freedesktop.DBus.NameOwnerChanged` and idle timeouts so dynamic `Prompt` objects belonging to departed or abandoned D-Bus callers are dismissed and deregistered promptly.
+- **`sigil-prompter` Memory Pinning Crash**: Removed `mlockall(MCL_CURRENT | MCL_FUTURE)` from `sigil-prompter` process hardening so Vulkan/Wayland/FreeType mappings exceeding default `RLIMIT_MEMLOCK` no longer fail `mmap()` with `EAGAIN` (sensitive input buffers remain zeroized on drop, and the master key stays in the headless daemon's `LockedKeyBox`).
+
+### Build
+- Upgraded Optics pin from `v0.0.106` to `v0.0.113` in `Cargo.toml`, `.github/workflows/ci.yml`, and `.github/workflows/release.yml`, and updated `sigil-prompter` to use `frame.reduced_motion()`, `Application::quit()`, `frame.badge(...)`, `theme.border_width()`, `window::request_animation_frame()`, and debug duplicate-ID assertions.
+
+### Testing
+- Expanded integration tests (`tests/integration/client_lifecycle.rs`, `tests/integration/secret_service/collection_item_lifecycle.rs`, `tests/integration/secret_service/prompt_lifecycle.rs`) and added `HeadlessApp` / duplicate-ID checks in `sigil-prompter`.
+
+### Documentation
+- Refreshed developer, architecture, how-to, and reference documentation across `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `docs/`.
+
 ## [1.4.5] - 2026-12-11
 
 ### Added

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Inspect ambiguous Secret Service targets with the read-only `sigil overlay duplicates [-c ID]` command.
+
+### Changed
+- Capture another account over an active overlay and use `sigil overlay switch NAME` to switch atomically. During capture, writes to active targets in that collection are temporary. Unselected temporary updates are discarded. Upgrade the CLI and daemon together.
+
 ## [1.4.7] - 2026-12-20
 
 ### Breaking changes

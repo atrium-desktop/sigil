@@ -325,6 +325,58 @@ async fn overlay_capture_refresh_conflict_and_delete() {
             .unwrap(),
         b"TOP_SECRET_TOKEN_A"
     );
+    // Capture a third login on the same attributes while work remains active.
+    for cancel in [true, false] {
+        let mut child = Command::new(sigil_test_support::workspace::binary("sigil"))
+            .env_clear()
+            .env("DBUS_SESSION_BUS_ADDRESS", daemon.bus_address())
+            .args(["overlay", "capture", "agy-yig", "--yes"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (stdout, _) = wait_for_stdout(
+            child.stdout.take().unwrap(),
+            "Perform your login now",
+            Duration::from_secs(5),
+        )
+        .await;
+        child.stdout = Some(stdout);
+        put_login_secret(&conn, &session, "Third", "gemini", "antigravity", b"third").await;
+        if cancel {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while get_login_secret(&conn, &session, "gemini", "antigravity")
+                    .await
+                    .unwrap()
+                    != b"TOP_SECRET_TOKEN_A"
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        } else {
+            child.stdin.take().unwrap().write_all(b"\n").unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("agy-work"));
+        }
+    }
+    for (name, secret) in [
+        ("agy-work", b"TOP_SECRET_TOKEN_A".as_slice()),
+        ("agy-yig", b"third"),
+    ] {
+        run(&["overlay", "switch", name]);
+        assert_eq!(
+            get_login_secret(&conn, &session, "gemini", "antigravity")
+                .await
+                .unwrap(),
+            secret
+        );
+    }
     run(&["lock"]);
     assert!(!daemon.cli(&["overlay", "list"]).status.success());
 }
@@ -658,4 +710,72 @@ async fn review_is_peer_bound_and_cannot_cross_unlock() {
         .call("Begin", &("login", "fresh", ""))
         .await
         .unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn duplicate_diagnostics_are_read_only_and_metadata_only() {
+    let _t = begin("e2e::overlay::duplicate_diagnostics_are_read_only_and_metadata_only");
+    let Some(daemon) = Daemon::builder("overlay-duplicates")
+        .unlocked_with(TEST_PASSWORD)
+        .start()
+    else {
+        return;
+    };
+    daemon.wait_for_event("D-Bus registration", Duration::from_secs(5), |e| {
+        message(e).contains("registered on D-Bus")
+    });
+    let conn = connect_bus(daemon.bus_address()).await;
+    let session = open_plain_session(&conn).await;
+    let col = zbus::Proxy::new(&conn, SERVICE, LOGIN_PATH, IFACE_COLLECTION)
+        .await
+        .unwrap();
+    put_login_secret(&conn, &session, "unique", "gemini", "different", b"private").await;
+    let mut ids = vec![];
+    for label in ["first", "second\nlabel"] {
+        let attrs = HashMap::from([("service", "gemini"), ("username", "antigravity")]);
+        let props = HashMap::from([
+            ("org.freedesktop.Secret.Item.Label", Value::from(label)),
+            ("org.freedesktop.Secret.Item.Attributes", Value::from(attrs)),
+        ]);
+        let payload = SecretStruct {
+            session: session.clone(),
+            parameters: vec![],
+            value: b"TOP_SECRET".to_vec(),
+            content_type: "text/plain".into(),
+        };
+        let (item, _): (OwnedObjectPath, OwnedObjectPath) = col
+            .call("CreateItem", &(props, payload, false))
+            .await
+            .unwrap();
+        ids.push(item.as_str().rsplit('/').next().unwrap().to_owned());
+    }
+    let out = daemon.cli(&["overlay", "duplicates"]);
+    assert!(out.status.success(), "{out:?}");
+    let report = String::from_utf8(out.stdout).unwrap();
+    for expected in [
+        "1 duplicate",
+        "2 items",
+        "service=gemini, username=antigravity",
+        "first",
+        "second\\nlabel",
+        &ids[0],
+        &ids[1],
+    ] {
+        assert!(report.contains(expected), "{report}");
+    }
+    assert!(!report.contains("TOP_SECRET") && !report.contains("unique"));
+    let capture = daemon.cli(&["overlay", "capture", "test", "-y", "--", "/bin/true"]);
+    assert!(capture.status.success());
+    let warnings = String::from_utf8(capture.stderr).unwrap();
+    assert!(warnings.contains("sigil overlay duplicates -c login"));
+    assert!(!warnings.contains("antigravity"));
+    assert_eq!(
+        daemon.cli(&["overlay", "duplicates", "-c", "login"]).stdout,
+        report.as_bytes()
+    );
+    assert!(!daemon
+        .cli(&["overlay", "duplicates", "-c", "missing"])
+        .status
+        .success());
+    assert!(daemon.cli(&["lock"]).status.success());
+    assert!(!daemon.cli(&["overlay", "duplicates"]).status.success());
 }

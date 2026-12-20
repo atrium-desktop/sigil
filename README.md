@@ -15,7 +15,7 @@ It provides a transparent, zero-touch credential lifecycle matching macOS Keycha
 
 ## Credential overlays
 
-Use [`sigil overlay`](docs/reference/cli.md#sigil-overlay) to keep independent account states for selected Secret Service items. Enabling an overlay persists until you disable or delete it. The original values stay in the encrypted vault. Account refreshes update a separate working copy.
+Use [`sigil overlay`](docs/reference/cli.md#sigil-overlay) to keep independent account states for selected Secret Service items. Enabling an overlay persists until you disable or delete it. The original values stay in the encrypted vault. Account refreshes update a separate working copy. Capture another login on the same targets directly, then use `sigil overlay switch NAME` to change accounts. During capture, writes to active overlay targets in that collection are temporary.
 
 ## Architecture Overview
 

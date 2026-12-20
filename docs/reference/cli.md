@@ -146,6 +146,8 @@ An overlay holds an immutable snapshot of selected Secret Service items. Origin 
 
 ```bash
 sigil overlay capture personal
+sigil overlay capture work
+sigil overlay switch personal
 sigil overlay list
 sigil overlay show personal
 sigil overlay disable personal
@@ -153,14 +155,18 @@ sigil overlay enable personal
 sigil overlay delete personal
 ```
 
+Use `sigil overlay duplicates` (default `login`) or `sigil overlay duplicates -c ID` to inspect a collection while unlocked. This read-only command groups visible items by their complete attributes and lists item IDs and labels. Different saved accounts may share attributes safely. Only items visible together count as duplicates. The report contains no secret values, but labels and attributes may identify accounts. Review them before sharing output.
+
+Capture skips a group if it was ambiguous at either the start or the end of capture. The diagnostic shows the current view, so a group that has since disappeared may no longer be listed. Check the owning application before making changes. Sigil never merges or removes duplicates automatically.
+
 Start capture before signing in. The timer and event counts show collection activity. Press **Enter** to review the changes. Multiple writes can affect one item. A fresh encrypted write of the same value can also appear as a modification. The CLI never receives secret bytes. Review labels and attributes before selecting anything, as other applications may write to the same collection.
 
 - Use **↑/↓** and **Space** to select items, **Enter** to confirm, or **Esc** to cancel. Piped input accepts comma-separated indices or `all`. A single item uses a yes/no prompt.
-- `-c ID` selects a collection by ID. `--save-previous NAME` also creates a disabled snapshot of the selected baseline entries. `--restore` leaves Origin visible.
-- `-y` confirms all eligible changes. Manual capture still ends with Enter. `-- COMMAND [ARGS...]` ends capture when the command exits successfully. Cancellation or a failed command discards the review and leaves application writes in place.
-- Disable any overlay covering the same account **before** starting another login. Writes to covered targets update that overlay's working copy. Such targets and ambiguous attribute groups are excluded from capture.
+- `-c ID` selects a collection by ID. `--save-previous NAME` also creates a disabled snapshot of the selected baseline entries. `--restore` saves the new overlay disabled and restores the previous view of the selected items, including any active account.
+- `-y` confirms all eligible changes. Manual capture still ends with Enter. `-- COMMAND [ARGS...]` ends capture when the command exits successfully. Cancellation or a failed command discards temporary writes. Uncovered writes remain in Origin.
+- Start another capture directly while the first account is active. During capture, **all active overlay targets in the chosen collection** accept temporary writes visible to applications. Disk and backups retain the pre-capture working copies. Only selected changes enter the new overlay. Other temporary writes, including background refreshes, are discarded on commit, cancellation, disconnect or lock. Keep the capture short and pause unrelated clients that refresh credentials. Ambiguous attribute groups in either snapshot are excluded.
 - Targets match on collection ID and the complete attribute map. A new key outside the selected set belongs to Origin. Disable the overlay before changing a covered key's attributes. An absent target is distinct from an empty value.
-- `enable` and `disable` are idempotent. Disjoint overlays may be enabled together. Conflicts fail without evicting other overlays. `delete` reveals Origin and discards both the snapshot and the working copy. No overwrite flag exists.
+- `enable` and `disable` are idempotent. Disjoint overlays may be enabled together. `enable` rejects conflicts. Use `switch NAME` to activate an existing account in one vault transaction. Both switching and activating a new capture disable each overlapping overlay in full, retaining its latest pre-switch working copy. Targets exclusive to a displaced overlay return to Origin. Disjoint overlays remain active. `delete` reveals Origin and discards both the snapshot and the working copy. No overwrite flag exists.
 
 Enabled overlays resume with their latest working values after unlock, including after daemon or system restart. Management commands require an unlocked vault. Restart applications that cache credentials when switching. An overlay cannot renew an expired remote login or isolate files, browser cookies or process memory.
 

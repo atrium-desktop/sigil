@@ -54,6 +54,8 @@ impl Manager {
         let pending = self.pending.clone();
         let service = self.service.clone();
         let mut locks = service.subscribe_lock();
+        let sessions = self.sessions.clone();
+        let conn = conn.to_owned();
         tokio::spawn(async move {
             loop {
                 let event = tokio::select! {
@@ -67,10 +69,14 @@ impl Manager {
                 let Ok(args) = event.args() else { continue };
                 if args.new_owner.is_none() {
                     let mut slot = pending.lock().await;
-                    if slot.as_ref().is_some_and(|p| p.peer == args.name.as_str()) {
-                        *slot = None;
+                    if let Some(p) = slot.take_if(|p| p.peer == args.name.as_str()) {
+                        p.capture.cancel().await;
+                        sync_dbus_objects(&conn, &service, &sessions).await;
                     }
                 }
+            }
+            if let Some(p) = pending.lock().await.take() {
+                p.capture.cancel().await;
             }
         });
         Ok(())
@@ -127,6 +133,20 @@ impl Manager {
         Ok((serde_json::to_string(&items).map_err(failed)?, excluded))
     }
 
+    async fn cancel(
+        &self,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<()> {
+        let caller = peer(conn, header).await?;
+        let mut pending = self.pending.lock().await;
+        if let Some(p) = pending.take_if(|p| p.peer == caller) {
+            p.capture.cancel().await;
+            sync_dbus_objects(conn, &self.service, &self.sessions).await;
+        }
+        Ok(())
+    }
+
     async fn commit(
         &self,
         #[zbus(connection)] conn: &Connection,
@@ -139,12 +159,12 @@ impl Manager {
         let p = pending
             .take_if(|p| p.peer == caller)
             .ok_or_else(|| failed("No capture for this peer"))?;
-        self.service
+        let result = self
+            .service
             .commit_capture(p.capture, &p.name, &p.previous, restore, &selected)
-            .await
-            .map_err(failed)?;
+            .await;
         sync_dbus_objects(conn, &self.service, &self.sessions).await;
-        Ok(())
+        result.map_err(failed)
     }
 
     async fn change(
@@ -166,6 +186,21 @@ impl Manager {
             .map_err(failed)?;
         sync_dbus_objects(conn, &self.service, &self.sessions).await;
         Ok(())
+    }
+
+    async fn duplicates(
+        &self,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] header: Header<'_>,
+        collection: &str,
+    ) -> fdo::Result<String> {
+        peer(conn, header).await?;
+        let groups = self
+            .service
+            .duplicate_groups(collection)
+            .await
+            .map_err(failed)?;
+        serde_json::to_string(&groups).map_err(failed)
     }
 
     async fn list(

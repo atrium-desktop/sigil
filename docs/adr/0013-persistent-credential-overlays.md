@@ -21,7 +21,9 @@ The vault serializes mutations through one writer. Runtime collection maps hold 
 
 The CLI handles terminal feedback, selection and command execution. Collection notifications carry only paths. The same-UID session-bus management interface binds the pending review to the caller's unique bus name. Disconnect releases it. A vault generation change invalidates it. Bus clients running as the user are within this trust boundary.
 
-The vault compares encrypted item records, excludes ambiguous and already covered keys, and rechecks selected entries under the writer lock before commit. A successful capture adopts selected application writes as working values and retains the baseline as Origin. Cancellation leaves application writes untouched. Capture does not provide transaction isolation during login.
+Begin reserves one capture under the writer lock. The vault records the visible baseline of every active target in the collection, including absent items. The user selects targets after login, so the vault cannot identify the affected accounts in advance. Clients see temporary writes. Persistence and backup reconstruct the committed view before deriving Origin. This protects existing accounts across daemon failure without a new disk format. Uncovered writes remain durable because the collection also serves unrelated applications. Background refreshes of active targets during capture may be discarded.
+
+Review excludes duplicate attribute groups and reports the owner of each changed target. Commit rechecks selected records under the writer lock, restores the active baseline and restores selected uncovered keys to their previous Origin values. It then saves the new working copy. Activation parks each overlapping overlay in full before applying the new one, in the same transaction as an explicit switch. Restore mode skips activation. Cancellation and disconnect discard temporary writes. Lock invalidates the capture and unlock reconstructs the committed view.
 
 ## Alternatives and consequences
 

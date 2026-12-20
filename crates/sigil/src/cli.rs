@@ -163,7 +163,7 @@ pub enum OverlayAction {
         /// Also keep a disabled snapshot of the original targets
         #[arg(long, value_name = "NAME")]
         save_previous: Option<String>,
-        /// Restore Origin and leave the new overlay disabled
+        /// Restore the previous view and leave the new overlay disabled
         #[arg(long)]
         restore: bool,
         /// Confirm all eligible changes without a selection prompt
@@ -173,6 +173,14 @@ pub enum OverlayAction {
         #[arg(last = true, value_name = "CMD")]
         command: Vec<String>,
     },
+    /// List visible items with identical attributes (IDs, labels and attributes only)
+    Duplicates {
+        /// Secret Service collection ID
+        #[arg(short = 'c', long, default_value = "login")]
+        collection: String,
+    },
+    /// Activate this account and atomically disable overlapping overlays
+    Switch { name: String },
     /// Enable until explicitly disabled or deleted
     Enable { name: String },
     /// Reveal Origin, retaining the overlay's independent working state
@@ -415,7 +423,7 @@ mod tests {
 
     #[test]
     fn overlay_commands_are_explicit_and_immutable() {
-        for action in ["enable", "disable", "show", "delete"] {
+        for action in ["enable", "switch", "disable", "show", "delete"] {
             assert!(Cli::try_parse_from(["sigil", "overlay", action, "demo"]).is_ok());
         }
         assert!(Cli::try_parse_from([

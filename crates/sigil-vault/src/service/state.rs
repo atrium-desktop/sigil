@@ -103,6 +103,7 @@ struct ServiceInner {
     locked_key: Option<LockedKeyBox>,
     collections: HashMap<String, CollectionRecord>,
     overlays: OverlayMap,
+    stage: Option<Arc<overlay::Stage>>,
 }
 
 #[derive(Clone)]
@@ -111,6 +112,12 @@ pub struct SigilService {
     write_lock: Arc<Mutex<()>>,
     unlock_tx: Arc<watch::Sender<u64>>,
     lock_tx: Arc<watch::Sender<u64>>,
+}
+
+enum Write {
+    Application,
+    Management,
+    Commit,
 }
 
 impl SigilService {
@@ -137,6 +144,7 @@ impl SigilService {
                 locked_key: None,
                 collections,
                 overlays: Default::default(),
+                stage: None,
             })),
             write_lock: Arc::new(Mutex::new(())),
             unlock_tx: Arc::new(unlock_tx),
@@ -179,6 +187,7 @@ impl SigilService {
         let mut inner = self.inner.write().await;
         self.lock_tx
             .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+        inner.stage = None;
         inner.overlays.clear();
         if inner.locked_key.take().is_some() {
             info!("Master key cleared from LockedMemoryBox. Credential service locked.");
@@ -289,6 +298,7 @@ impl SigilService {
                 "Previously loaded vault disappeared".into(),
             ));
         }
+        inner.stage = None;
         inner.locked_key = Some(locked_key);
         self.unlock_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
         drop(inner);
@@ -479,7 +489,7 @@ impl SigilService {
         item_id: &str,
         new_attributes: HashMap<String, String>,
     ) -> Result<()> {
-        self.transact(|collections, overlays, _| {
+        self.transact(Write::Application, |collections, overlays, _| {
             overlay::check_rekey(
                 collections,
                 overlays,
@@ -589,7 +599,7 @@ impl SigilService {
         content_type: &str,
         replace: bool,
     ) -> Result<()> {
-        self.transact(|collections, overlays, locked_key| {
+        self.transact(Write::Application, |collections, overlays, locked_key| {
             overlay::check_rekey(collections, overlays, collection_id, item_id, &attributes)?;
             let col = collections.get_mut(collection_id).ok_or_else(|| {
                 SigilError::NotFound(format!("Collection {collection_id} not found"))
@@ -614,7 +624,7 @@ impl SigilService {
         content_type: &str,
         replace: bool,
     ) -> Result<(String, bool)> {
-        self.transact(|collections, _, locked_key| {
+        self.transact(Write::Application, |collections, _, locked_key| {
             let col = collections.get_mut(collection_id).ok_or_else(|| {
                 SigilError::NotFound(format!("Collection {collection_id} not found"))
             })?;
@@ -731,13 +741,15 @@ impl SigilService {
     where
         F: FnOnce(&mut HashMap<String, CollectionRecord>, &LockedKeyBox) -> Result<()>,
     {
-        self.transact(|collections, _, key| mutate(collections, key))
-            .await
+        self.transact(Write::Application, |collections, _, key| {
+            mutate(collections, key)
+        })
+        .await
     }
 
     // The runtime index contains the effective view. Disk always contains
     // Origin plus separate working copies, committed in the same envelope.
-    async fn transact<F, T>(&self, mutate: F) -> Result<T>
+    async fn transact<F, T>(&self, operation: Write, mutate: F) -> Result<T>
     where
         F: FnOnce(
             &mut HashMap<String, CollectionRecord>,
@@ -749,6 +761,11 @@ impl SigilService {
         let (store, version, master_key, next_collections, next_overlays, vault_data, result) = {
             let inner = self.inner.read().await;
             let locked_key = inner.locked_key.as_ref().ok_or(SigilError::Locked)?;
+            if matches!(operation, Write::Management) && inner.stage.is_some() {
+                return Err(SigilError::InvalidRequest(
+                    "Finish capture before changing overlays".into(),
+                ));
+            }
             let mut next = inner.collections.clone();
             let mut overlays = inner.overlays.clone();
             let result = mutate(&mut next, &mut overlays, locked_key)?;
@@ -756,6 +773,11 @@ impl SigilService {
                 build_stored_vault_data(&next, OverlayMap::new())
             } else {
                 let mut origin = next.clone();
+                if let Some(stage) = &inner.stage {
+                    if matches!(operation, Write::Application) {
+                        stage.restore(&mut origin)?;
+                    }
+                }
                 let mut stored_overlays = overlays.clone();
                 overlay::swap_enabled(&mut origin, &mut stored_overlays)?;
                 build_stored_vault_data(&origin, stored_overlays)
@@ -781,6 +803,9 @@ impl SigilService {
             if inner.locked_key.is_some() {
                 inner.collections = next_collections;
                 inner.overlays = next_overlays;
+                if matches!(operation, Write::Commit) {
+                    inner.stage = None;
+                }
             }
             Ok(())
         })
@@ -795,6 +820,9 @@ impl SigilService {
             let inner = self.inner.read().await;
             let locked_key = inner.locked_key.as_ref().ok_or(SigilError::Locked)?;
             let mut origin = inner.collections.clone();
+            if let Some(stage) = &inner.stage {
+                stage.restore(&mut origin)?;
+            }
             let mut overlays = inner.overlays.clone();
             overlay::swap_enabled(&mut origin, &mut overlays)?;
             (origin, overlays, locked_key.to_master_key())
@@ -907,7 +935,7 @@ impl SigilService {
         decrypted_payload.zeroize();
 
         let imported_count = payload.collections.iter().map(|col| col.items.len()).sum();
-        self.transact(|collections, overlays, key| {
+        self.transact(Write::Management, |collections, overlays, key| {
             if !overlays.is_empty() {
                 return Err(SigilError::InvalidRequest(
                     "Restore into a vault without existing overlays".into(),

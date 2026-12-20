@@ -2,7 +2,7 @@ mod activity;
 pub mod manager;
 
 use crate::cli::OverlayAction;
-use sigil_vault::{ChangeKind, OverlayInfo, ReviewItem};
+use sigil_vault::{ChangeKind, DuplicateGroup, OverlayInfo, ReviewItem};
 use std::io::{self, IsTerminal, Write};
 use zbus::{Connection, Proxy};
 
@@ -14,6 +14,25 @@ pub async fn run(action: OverlayAction) -> Result<(), Error> {
     let conn = Connection::session().await?;
     let proxy = Proxy::new(&conn, SERVICE, PATH, "org.atrium.Sigil.Overlay1").await?;
     match action {
+        OverlayAction::Duplicates { collection } => {
+            let raw: String = proxy.call("Duplicates", &(&collection,)).await?;
+            let groups: Vec<DuplicateGroup> = serde_json::from_str(&raw)?;
+            println!(
+                "{} · {} duplicate attribute group(s)",
+                collection.escape_debug(),
+                groups.len()
+            );
+            for group in groups {
+                println!(
+                    "  {} items · {}",
+                    group.items.len(),
+                    format_attributes(&group.attributes)
+                );
+                for (id, label) in group.items {
+                    println!("    {} · {}", id.escape_debug(), label.escape_debug());
+                }
+            }
+        }
         OverlayAction::Capture {
             name,
             collection,
@@ -43,31 +62,18 @@ pub async fn run(action: OverlayAction) -> Result<(), Error> {
                 .await?;
             println!("Capture '{name}' · {collection} · {count} unique baseline items");
             if conflicts > 0 {
-                eprintln!("Excluded {conflicts} duplicate attribute group(s).");
+                eprintln!("Excluded {conflicts} duplicate attribute group(s). Inspect with sigil overlay duplicates -c {collection}.");
             }
-            if let Some(exe) = command.first() {
-                let status = std::process::Command::new(exe)
-                    .args(&command[1..])
-                    .status()?;
-                if !status.success() {
-                    return Err(format!("Command exited with {status}. Capture cancelled.").into());
+            println!(
+                "Writes to active overlay targets in this collection are temporary during capture."
+            );
+            let selected = match review(&proxy, events, &command, restore, yes, &collection).await {
+                Ok(items) if !items.is_empty() => items,
+                outcome => {
+                    let _: () = proxy.call("Cancel", &()).await?;
+                    return outcome.map(|_| ());
                 }
-            } else {
-                activity::wait(events).await?;
-            }
-            let (review, excluded): (String, u32) = proxy.call("Review", &()).await?;
-            let choices: Vec<ReviewItem> = serde_json::from_str(&review)?;
-            if excluded > 0 {
-                eprintln!("Skipped {excluded} ambiguous or already covered target(s).");
-            }
-            if choices.is_empty() {
-                println!("No net credential changes eligible for capture.");
-                return Ok(());
-            }
-            let selected = select(&choices, yes)?;
-            if selected.is_empty() {
-                return Err("Capture cancelled".into());
-            }
+            };
             let _: () = proxy.call("Commit", &(&selected, restore)).await?;
             println!(
                 "Saved overlay '{name}' · {} targets · {}",
@@ -108,11 +114,55 @@ pub async fn run(action: OverlayAction) -> Result<(), Error> {
                 }
             }
         }
+        OverlayAction::Switch { name } => change(&proxy, &name, "switch").await?,
         OverlayAction::Enable { name } => change(&proxy, &name, "enable").await?,
         OverlayAction::Disable { name } => change(&proxy, &name, "disable").await?,
         OverlayAction::Delete { name } => change(&proxy, &name, "delete").await?,
     }
     Ok(())
+}
+
+async fn review(
+    proxy: &Proxy<'_>,
+    events: Option<zbus::proxy::SignalStream<'static>>,
+    command: &[String],
+    restore: bool,
+    yes: bool,
+    collection: &str,
+) -> Result<Vec<u32>, Error> {
+    if let Some(exe) = command.first() {
+        let status = std::process::Command::new(exe)
+            .args(&command[1..])
+            .status()?;
+        if !status.success() {
+            return Err(format!("Command exited with {status}. Capture cancelled.").into());
+        }
+    } else {
+        activity::wait(events).await?;
+    }
+    let (review, excluded): (String, u32) = proxy.call("Review", &()).await?;
+    let choices: Vec<ReviewItem> = serde_json::from_str(&review)?;
+    if excluded > 0 {
+        eprintln!("Excluded {excluded} duplicate attribute group(s) found in either snapshot. Inspect current items with sigil overlay duplicates -c {collection}.");
+    }
+    if choices.is_empty() {
+        println!("No net credential changes eligible for capture.");
+        return Ok(Vec::new());
+    }
+    for owner in choices
+        .iter()
+        .filter_map(|i| i.active_overlay.as_ref())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        if !restore {
+            eprintln!("Selecting a target from '{owner}' disables that entire overlay.");
+        }
+    }
+    let selected = select(&choices, yes)?;
+    if selected.is_empty() {
+        return Err("Capture cancelled".into());
+    }
+    Ok(selected)
 }
 
 fn state(info: &OverlayInfo) -> &'static str {
@@ -125,8 +175,23 @@ fn state(info: &OverlayInfo) -> &'static str {
 
 async fn change(proxy: &Proxy<'_>, name: &str, action: &str) -> Result<(), Error> {
     let _: () = proxy.call("Change", &(name, action)).await?;
-    println!("Overlay '{name}' {action}d.");
+    if action == "switch" {
+        println!("Switched to overlay '{name}'.");
+    } else {
+        println!("Overlay '{name}' {action}d.");
+    }
     Ok(())
+}
+
+fn format_attributes(attributes: &std::collections::BTreeMap<String, String>) -> String {
+    if attributes.is_empty() {
+        return "[no attributes]".into();
+    }
+    attributes
+        .iter()
+        .map(|(k, v)| format!("{}={}", k.escape_debug(), v.escape_debug()))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn select(items: &[ReviewItem], yes: bool) -> Result<Vec<u32>, Error> {
@@ -148,13 +213,13 @@ fn select(items: &[ReviewItem], yes: bool) -> Result<Vec<u32>, Error> {
                 ChangeKind::Modified => "~modified",
                 ChangeKind::Deleted => "-deleted",
             };
-            let attrs = item
-                .attributes
-                .iter()
-                .map(|(k, v)| format!("{}={}", k.escape_debug(), v.escape_debug()))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("[{kind}] {} ({attrs})", item.label.escape_debug())
+            let attrs = format_attributes(&item.attributes);
+            let owner = item
+                .active_overlay
+                .as_ref()
+                .map(|o| format!(" · active: {o}"))
+                .unwrap_or_default();
+            format!("[{kind}] {} ({attrs}){owner}", item.label.escape_debug())
         })
         .collect::<Vec<_>>();
     if choices.len() > 1 && io::stdin().is_terminal() && io::stderr().is_terminal() {

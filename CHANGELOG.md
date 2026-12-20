@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.4.8] - 2026-12-20
+
 ### Added
 - Inspect ambiguous Secret Service targets with the read-only `sigil overlay duplicates [-c ID]` command.
 

@@ -2,7 +2,7 @@ mod activity;
 pub mod manager;
 
 use crate::cli::OverlayAction;
-use sigil_vault::{ChangeKind, DuplicateGroup, OverlayInfo, ReviewItem};
+use sigil_vault::{ChangeKind, OverlayInfo, ReviewItem};
 use std::io::{self, IsTerminal, Write};
 use zbus::{Connection, Proxy};
 
@@ -12,31 +12,13 @@ pub const PATH: &str = "/org/atrium/Sigil/Overlay";
 
 pub async fn run(action: OverlayAction) -> Result<(), Error> {
     let conn = Connection::session().await?;
-    let proxy = Proxy::new(&conn, SERVICE, PATH, "org.atrium.Sigil.Overlay1").await?;
+    let proxy = Proxy::new(&conn, SERVICE, PATH, "org.atrium.Sigil.Overlay2").await?;
     match action {
-        OverlayAction::Duplicates { collection } => {
-            let raw: String = proxy.call("Duplicates", &(&collection,)).await?;
-            let groups: Vec<DuplicateGroup> = serde_json::from_str(&raw)?;
-            println!(
-                "{} · {} duplicate attribute group(s)",
-                collection.escape_debug(),
-                groups.len()
-            );
-            for group in groups {
-                println!(
-                    "  {} items · {}",
-                    group.items.len(),
-                    format_attributes(&group.attributes)
-                );
-                for (id, label) in group.items {
-                    println!("    {} · {}", id.escape_debug(), label.escape_debug());
-                }
-            }
-        }
         OverlayAction::Capture {
             name,
             collection,
             save_previous,
+            clean,
             restore,
             yes,
             command,
@@ -57,24 +39,29 @@ pub async fn run(action: OverlayAction) -> Result<(), Error> {
                 None
             };
             let previous = save_previous.unwrap_or_default();
-            let (count, conflicts): (u32, u32) = proxy
-                .call("Begin", &(&collection, &name, &previous))
-                .await?;
-            println!("Capture '{name}' · {collection} · {count} unique baseline items");
-            if conflicts > 0 {
-                eprintln!("Excluded {conflicts} duplicate attribute group(s). Inspect with sigil overlay duplicates -c {collection}.");
+            if clean {
+                eprintln!("Warning: all Secret Service clients will see empty collections. Only selected items in '{collection}' can be saved. All other writes will be discarded.");
             }
-            println!(
-                "Writes to active overlay targets in this collection are temporary during capture."
-            );
-            let selected = match review(&proxy, events, &command, restore, yes, &collection).await {
+            let count: u32 = proxy
+                .call("Begin", &(&collection, &name, &previous, clean))
+                .await?;
+            if clean {
+                println!(
+                    "Clean capture '{name}' · {collection}. Start the app now without signing out."
+                );
+            } else {
+                println!("Capture '{name}' · {collection} · {count} unique baseline items");
+                println!("Writes to active overlay targets in this collection are temporary during capture.");
+            }
+            let selected = match review(&proxy, events, &command, restore, yes).await {
                 Ok(items) if !items.is_empty() => items,
                 outcome => {
                     let _: () = proxy.call("Cancel", &()).await?;
                     return outcome.map(|_| ());
                 }
             };
-            let _: () = proxy.call("Commit", &(&selected, restore)).await?;
+            let disabled: Vec<String> = proxy.call("Commit", &(&selected, restore)).await?;
+            report_disabled(disabled);
             println!(
                 "Saved overlay '{name}' · {} targets · {}",
                 selected.len(),
@@ -84,7 +71,7 @@ pub async fn run(action: OverlayAction) -> Result<(), Error> {
                 println!("Saved previous state as '{previous}' · disabled");
             }
         }
-        OverlayAction::List | OverlayAction::Show { .. } => {
+        OverlayAction::List { .. } | OverlayAction::Show { .. } => {
             let raw: String = proxy.call("List", &()).await?;
             let overlays: Vec<OverlayInfo> = serde_json::from_str(&raw)?;
             if let OverlayAction::Show { name } = action {
@@ -94,8 +81,14 @@ pub async fn run(action: OverlayAction) -> Result<(), Error> {
                     .ok_or("Overlay not found")?;
                 println!("{} · {} · {}", o.name, state(o), o.collection);
                 for t in &o.targets {
-                    println!("  {t}");
+                    println!(
+                        "  {} ({})",
+                        target_label(t),
+                        format_attributes(&t.attributes)
+                    );
                 }
+            } else if matches!(action, OverlayAction::List { conflicts: true }) {
+                print_conflicts(&overlays);
             } else if overlays.is_empty() {
                 println!("No overlays. Origin is in use.");
             } else {
@@ -114,7 +107,6 @@ pub async fn run(action: OverlayAction) -> Result<(), Error> {
                 }
             }
         }
-        OverlayAction::Switch { name } => change(&proxy, &name, "switch").await?,
         OverlayAction::Enable { name } => change(&proxy, &name, "enable").await?,
         OverlayAction::Disable { name } => change(&proxy, &name, "disable").await?,
         OverlayAction::Delete { name } => change(&proxy, &name, "delete").await?,
@@ -128,7 +120,6 @@ async fn review(
     command: &[String],
     restore: bool,
     yes: bool,
-    collection: &str,
 ) -> Result<Vec<u32>, Error> {
     if let Some(exe) = command.first() {
         let status = std::process::Command::new(exe)
@@ -143,7 +134,7 @@ async fn review(
     let (review, excluded): (String, u32) = proxy.call("Review", &()).await?;
     let choices: Vec<ReviewItem> = serde_json::from_str(&review)?;
     if excluded > 0 {
-        eprintln!("Excluded {excluded} duplicate attribute group(s) found in either snapshot. Inspect current items with sigil overlay duplicates -c {collection}.");
+        eprintln!("Warning: skipped {excluded} target(s). Multiple items had identical attributes at the start or end of capture, so Sigil could not identify a unique item.");
     }
     if choices.is_empty() {
         println!("No net credential changes eligible for capture.");
@@ -165,6 +156,51 @@ async fn review(
     Ok(selected)
 }
 
+fn target_label(target: &sigil_vault::OverlayTarget) -> String {
+    target
+        .label
+        .as_ref()
+        .map(|s| s.escape_debug().to_string())
+        .unwrap_or_else(|| "[absent]".into())
+}
+
+// Group by exact target, never by display label or transitive connectivity.
+fn conflict_groups(
+    overlays: &[OverlayInfo],
+) -> Vec<Vec<(&OverlayInfo, &sigil_vault::OverlayTarget)>> {
+    let mut by_target = std::collections::BTreeMap::new();
+    for overlay in overlays {
+        for target in &overlay.targets {
+            by_target
+                .entry((&overlay.collection, &target.attributes))
+                .or_insert_with(Vec::new)
+                .push((overlay, target));
+        }
+    }
+    by_target
+        .into_values()
+        .filter(|group| group.len() > 1)
+        .collect()
+}
+
+fn print_conflicts(overlays: &[OverlayInfo]) {
+    let groups = conflict_groups(overlays);
+    if groups.is_empty() {
+        println!("No shared overlay targets.");
+    }
+    for group in groups {
+        let (overlay, target) = group[0];
+        println!(
+            "{} · {}",
+            overlay.collection.escape_debug(),
+            format_attributes(&target.attributes)
+        );
+        for (o, t) in group {
+            println!("  {:<22} {:<10} {}", o.name, state(o), target_label(t));
+        }
+    }
+}
+
 fn state(info: &OverlayInfo) -> &'static str {
     if info.enabled {
         "enabled"
@@ -174,13 +210,16 @@ fn state(info: &OverlayInfo) -> &'static str {
 }
 
 async fn change(proxy: &Proxy<'_>, name: &str, action: &str) -> Result<(), Error> {
-    let _: () = proxy.call("Change", &(name, action)).await?;
-    if action == "switch" {
-        println!("Switched to overlay '{name}'.");
-    } else {
-        println!("Overlay '{name}' {action}d.");
-    }
+    let disabled: Vec<String> = proxy.call("Change", &(name, action)).await?;
+    report_disabled(disabled);
+    println!("Overlay '{name}' {action}d.");
     Ok(())
+}
+
+fn report_disabled(names: Vec<String>) {
+    for name in names {
+        println!("Disabled overlay '{name}' due to overlapping targets.");
+    }
 }
 
 fn format_attributes(attributes: &std::collections::BTreeMap<String, String>) -> String {
@@ -236,7 +275,7 @@ fn select(items: &[ReviewItem], yes: bool) -> Result<Vec<u32>, Error> {
     print!(
         "{}",
         if choices.len() == 1 {
-            "Save this change? [Y/n] "
+            "Select this item? [Y/n] "
         } else {
             "Select numbers (1,2), all or Enter to cancel: "
         }
@@ -249,7 +288,7 @@ fn select(items: &[ReviewItem], yes: bool) -> Result<Vec<u32>, Error> {
     let input = input.trim().to_ascii_lowercase();
     if choices.len() == 1 {
         return Ok(if matches!(input.as_str(), "" | "y" | "yes") {
-            vec![0]
+            (0..choices.len() as u32).collect()
         } else {
             vec![]
         });
@@ -269,4 +308,36 @@ fn select(items: &[ReviewItem], yes: bool) -> Result<Vec<u32>, Error> {
         result.insert(i - 1);
     }
     Ok(result.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_only_direct_overlaps_within_one_collection() {
+        let overlay = |collection: &str, name: &str, attrs: &[&str]| OverlayInfo {
+            name: name.into(),
+            collection: collection.into(),
+            enabled: name != "both",
+            targets: attrs
+                .iter()
+                .map(|a| sigil_vault::OverlayTarget {
+                    attributes: [("app".into(), a.to_string())].into(),
+                    label: Some("same display name".into()),
+                })
+                .collect(),
+        };
+        let overlays = [
+            overlay("login", "first", &["a"]),
+            overlay("login", "both", &["a", "b"]),
+            overlay("login", "last", &["b"]),
+            overlay("other", "independent", &["a"]),
+        ];
+        let names: Vec<Vec<_>> = conflict_groups(&overlays)
+            .into_iter()
+            .map(|g| g.into_iter().map(|(o, _)| o.name.as_str()).collect())
+            .collect();
+        assert_eq!(names, [["first", "both"], ["both", "last"]]);
+    }
 }

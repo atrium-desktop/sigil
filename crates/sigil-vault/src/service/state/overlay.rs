@@ -32,7 +32,13 @@ pub struct OverlayInfo {
     pub name: String,
     pub collection: String,
     pub enabled: bool,
-    pub targets: Vec<String>,
+    pub targets: Vec<OverlayTarget>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct OverlayTarget {
+    pub attributes: Key,
+    pub label: Option<String>,
 }
 
 fn invalid(msg: &str) -> SigilError {
@@ -50,14 +56,6 @@ fn valid_name(name: &str) -> bool {
 
 fn key(attrs: &Attributes) -> Key {
     attrs.clone().into_iter().collect()
-}
-
-fn describe(attrs: &Attributes) -> String {
-    key(attrs)
-        .into_iter()
-        .map(|(k, v)| format!("{}={}", k.escape_debug(), v.escape_debug()))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 fn owner<'a>(map: &'a OverlayMap, collection: &str, attrs: &Attributes) -> Option<&'a str> {
@@ -89,8 +87,12 @@ pub(super) fn check_rekey(
 }
 
 impl Overlay {
-    fn disable_conflicts(&self, cols: &mut Collections, map: &mut OverlayMap) -> Result<()> {
-        for other in map.values_mut() {
+    fn activate(&mut self, cols: &mut Collections, map: &mut OverlayMap) -> Result<Vec<String>> {
+        let mut disabled = Vec::new();
+        if self.enabled {
+            return Ok(disabled);
+        }
+        for (name, other) in map {
             if other.enabled
                 && other.collection == self.collection
                 && other
@@ -100,9 +102,12 @@ impl Overlay {
             {
                 other.swap(cols)?;
                 other.enabled = false;
+                disabled.push(name.clone());
             }
         }
-        Ok(())
+        self.swap(cols)?;
+        self.enabled = true;
+        Ok(disabled)
     }
 
     // This involution is also used to derive the on-disk origin without
@@ -172,37 +177,15 @@ pub(super) fn swap_enabled(cols: &mut Collections, map: &mut OverlayMap) -> Resu
 // A duplicate key is excluded on both sides of the diff, even if the other
 // snapshot contains exactly one item with that key.
 type Snapshot = BTreeMap<Key, Option<ItemRecord>>;
-// Capture and diagnostics must agree on identity, including empty attribute maps.
-// Borrow records so diagnostics never copy encrypted payloads.
-fn groups(col: &CollectionRecord) -> BTreeMap<Key, Vec<&ItemRecord>> {
-    let mut groups = BTreeMap::new();
-    for item in col.items.values() {
-        groups
-            .entry(key(&item.attributes))
-            .or_insert_with(Vec::new)
-            .push(item);
-    }
-    groups
-}
-
 fn snapshot(col: &CollectionRecord) -> Snapshot {
-    groups(col)
-        .into_iter()
-        .map(|(attrs, items)| {
-            let unique = match items.as_slice() {
-                [item] => Some((*item).clone()),
-                _ => None,
-            };
-            (attrs, unique)
-        })
-        .collect()
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct DuplicateGroup {
-    pub attributes: BTreeMap<String, String>,
-    /// Visible item ID to label, in stable order.
-    pub items: BTreeMap<String, String>,
+    let mut snapshot = Snapshot::new();
+    for item in col.items.values() {
+        snapshot
+            .entry(key(&item.attributes))
+            .and_modify(|entry| *entry = None)
+            .or_insert_with(|| Some(item.clone()));
+    }
+    snapshot
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -221,16 +204,31 @@ pub struct ReviewItem {
     pub attributes: BTreeMap<String, String>,
 }
 
-// Only targets owned at Begin are speculative. Keep the effective view live
-// for Secret Service clients, but project these values back for disk and backup.
+// Ordinary capture parks only active targets. Clean capture parks the entire
+// effective view so the live collections can be discarded as a unit.
+enum Baseline {
+    Active(Vec<Entry>),
+    Clean(Collections),
+}
+
 pub(super) struct Stage {
     collection: String,
-    baseline: Vec<Entry>,
+    baseline: Baseline,
 }
 
 impl Stage {
+    pub(super) fn is_clean(&self) -> bool {
+        matches!(self.baseline, Baseline::Clean(_))
+    }
+
     pub(super) fn restore(&self, cols: &mut Collections) -> Result<()> {
-        swap_entries(cols, &self.collection, &mut self.baseline.clone())
+        match &self.baseline {
+            Baseline::Active(entries) => swap_entries(cols, &self.collection, &mut entries.clone()),
+            Baseline::Clean(original) => {
+                cols.clone_from(original);
+                Ok(())
+            }
+        }
     }
 }
 
@@ -284,9 +282,8 @@ impl Capture {
         self.stage.rollback(&self.service).await;
     }
 
-    pub fn counts(&self) -> (u32, u32) {
-        let conflicts = self.before.values().filter(|i| i.is_none()).count();
-        ((self.before.len() - conflicts) as u32, conflicts as u32)
+    pub fn unique_count(&self) -> u32 {
+        self.before.values().flatten().count() as u32
     }
 
     pub fn is_current(&self, service: &SigilService) -> bool {
@@ -309,6 +306,7 @@ impl SigilService {
         collection: &str,
         name: &str,
         previous: &str,
+        clean: bool,
     ) -> Result<Capture> {
         let _writer = self.write_lock.lock().await;
         let mut inner = self.inner.write().await;
@@ -336,20 +334,44 @@ impl SigilService {
             ));
         }
         let before = snapshot(col);
-        let entries = inner
-            .overlays
-            .values()
-            .filter(|o| o.enabled && o.collection == collection)
-            .flat_map(|o| &o.entries)
-            .map(|e| Entry {
-                attrs: e.attrs.clone(),
-                seed: None,
-                parked: before.get(&key(&e.attrs)).cloned().flatten(),
-            })
-            .collect();
+        let baseline = if clean {
+            // Preserve collection identity and aliases. No committed item is
+            // addressable, including through a previously cached object path.
+            let empty = inner
+                .collections
+                .iter()
+                .map(|(id, col)| {
+                    (
+                        id.clone(),
+                        CollectionRecord {
+                            id: col.id.clone(),
+                            label: col.label.clone(),
+                            created_at: col.created_at,
+                            modified_at: col.modified_at,
+                            items: HashMap::new(),
+                        },
+                    )
+                })
+                .collect();
+            Baseline::Clean(std::mem::replace(&mut inner.collections, empty))
+        } else {
+            Baseline::Active(
+                inner
+                    .overlays
+                    .values()
+                    .filter(|o| o.enabled && o.collection == collection)
+                    .flat_map(|o| &o.entries)
+                    .map(|e| Entry {
+                        attrs: e.attrs.clone(),
+                        seed: None,
+                        parked: before.get(&key(&e.attrs)).cloned().flatten(),
+                    })
+                    .collect(),
+            )
+        };
         let stage = Arc::new(Stage {
             collection: collection.into(),
-            baseline: entries,
+            baseline,
         });
         inner.stage = Some(stage.clone());
         Ok(Capture {
@@ -374,18 +396,20 @@ impl SigilService {
         let mut lines = Vec::new();
         let mut excluded = 0;
         capture.reviewed.clear();
-        for k in capture
-            .before
-            .keys()
-            .chain(after.keys())
-            .collect::<BTreeSet<_>>()
-        {
+        // Hidden items are not deletions. Only keys actually written in
+        // the temporary view can be selected, even if their values match.
+        let mut keys: BTreeSet<_> = after.keys().collect();
+        if !capture.stage.is_clean() {
+            keys.extend(capture.before.keys());
+        }
+        for k in keys {
             let pair = (capture.before.get(k), after.get(k));
             let (kind, item) = match pair {
                 (Some(None), _) | (_, Some(None)) => {
                     excluded += 1;
                     continue;
                 }
+                (_, Some(Some(new))) if capture.stage.is_clean() => (ChangeKind::Added, new),
                 (None, Some(Some(new))) => (ChangeKind::Added, new),
                 (Some(Some(old)), None) => (ChangeKind::Deleted, old),
                 (Some(Some(old)), Some(Some(new))) if old != new => (ChangeKind::Modified, new),
@@ -412,7 +436,7 @@ impl SigilService {
         previous: &str,
         restore: bool,
         indices: &[u32],
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         let result = self
             .transact(Write::Commit, |cols, map, _| {
                 capture.check(self)?;
@@ -432,7 +456,8 @@ impl SigilService {
                 let mut entries = vec![];
                 let mut prior = vec![];
                 let mut origin = vec![];
-                for i in indices.iter().copied().collect::<BTreeSet<_>>() {
+                let selected = indices.iter().copied().collect::<BTreeSet<_>>();
+                for i in selected {
                     let (k, current) = capture
                         .reviewed
                         .get(i as usize)
@@ -453,7 +478,9 @@ impl SigilService {
                             parked: old.clone(),
                         });
                     }
-                    if owner(map, &capture.stage.collection, &attrs).is_none() {
+                    if !capture.stage.is_clean()
+                        && owner(map, &capture.stage.collection, &attrs).is_none()
+                    {
                         origin.push(Entry {
                             attrs: attrs.clone(),
                             seed: None,
@@ -472,12 +499,13 @@ impl SigilService {
                 let mut overlay = Overlay {
                     collection: capture.stage.collection.clone(),
                     entries,
-                    enabled: !restore,
+                    enabled: false,
                 };
-                if !restore {
-                    overlay.disable_conflicts(cols, map)?;
-                    overlay.swap(cols)?;
-                }
+                let disabled = if restore {
+                    Vec::new()
+                } else {
+                    overlay.activate(cols, map)?
+                };
                 map.insert(name.into(), overlay);
                 if !previous.is_empty() {
                     map.insert(
@@ -489,33 +517,13 @@ impl SigilService {
                         },
                     );
                 }
-                Ok(())
+                Ok(disabled)
             })
             .await;
         if result.is_err() {
             capture.cancel().await;
         }
         result
-    }
-
-    pub async fn duplicate_groups(&self, collection: &str) -> Result<Vec<DuplicateGroup>> {
-        let inner = self.inner.read().await;
-        inner.locked_key.as_ref().ok_or(SigilError::Locked)?;
-        let col = inner
-            .collections
-            .get(collection)
-            .ok_or_else(|| invalid("Unknown collection"))?;
-        Ok(groups(col)
-            .into_iter()
-            .filter(|(_, items)| items.len() > 1)
-            .map(|(attributes, items)| DuplicateGroup {
-                attributes,
-                items: items
-                    .into_iter()
-                    .map(|i| (i.id.clone(), i.label.clone()))
-                    .collect(),
-            })
-            .collect())
     }
 
     pub async fn overlay_info(&self) -> Result<Vec<OverlayInfo>> {
@@ -531,50 +539,35 @@ impl SigilService {
                 targets: o
                     .entries
                     .iter()
-                    .map(|e| {
-                        format!(
-                            "{} ({})",
-                            e.seed
-                                .as_ref()
-                                .map(|item| item.label.escape_debug().to_string())
-                                .unwrap_or_else(|| "[absent]".into()),
-                            describe(&e.attrs)
-                        )
+                    .map(|e| OverlayTarget {
+                        attributes: key(&e.attrs),
+                        label: e.seed.as_ref().map(|item| item.label.clone()),
                     })
                     .collect(),
             })
             .collect())
     }
 
-    pub async fn change_overlay(&self, name: &str, action: &str) -> Result<()> {
+    pub async fn change_overlay(&self, name: &str, action: &str) -> Result<Vec<String>> {
         self.transact(Write::Management, |cols, map, _| {
             let mut overlay = map
                 .remove(name)
                 .ok_or_else(|| invalid("Overlay not found"))?;
-            let enable = match action {
-                "enable" | "switch" => true,
-                "disable" | "delete" => false,
+            let disabled = match action {
+                "enable" => overlay.activate(cols, map)?,
+                "disable" | "delete" => {
+                    if overlay.enabled {
+                        overlay.swap(cols)?;
+                        overlay.enabled = false;
+                    }
+                    Vec::new()
+                }
                 _ => return Err(invalid("Unknown overlay operation")),
             };
-            if enable != overlay.enabled {
-                if action == "switch" {
-                    overlay.disable_conflicts(cols, map)?;
-                } else if enable {
-                    for e in &overlay.entries {
-                        if let Some(other) = owner(map, &overlay.collection, &e.attrs) {
-                            return Err(invalid(&format!(
-                                "Target conflict with enabled overlay '{other}'. Disable it first"
-                            )));
-                        }
-                    }
-                }
-                overlay.swap(cols)?;
-                overlay.enabled = enable;
-            }
             if action != "delete" {
                 map.insert(name.into(), overlay);
             }
-            Ok(())
+            Ok(disabled)
         })
         .await
     }
@@ -645,7 +638,10 @@ mod tests {
 
     async fn add(service: &SigilService, target: &str) {
         put(service, target, target, b"origin").await.unwrap();
-        let mut capture = service.begin_capture("login", target, "").await.unwrap();
+        let mut capture = service
+            .begin_capture("login", target, "", false)
+            .await
+            .unwrap();
         put(service, target, target, b"seed").await.unwrap();
         assert_eq!(
             service.review_capture(&mut capture).await.unwrap().0.len(),
@@ -658,6 +654,143 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn clean_capture_is_global_and_persists_only_selected_items() {
+        let tmp = Temp::new();
+        let service = tmp.service();
+        let k = MasterKey::generate();
+        let key = || MasterKey::new(*k.as_bytes());
+        service.unlock_with_master_key(key()).await.unwrap();
+        put(&service, "a", "a", b"origin").await.unwrap();
+        add(&service, "other").await;
+        service.create_collection("work", "Work").await.unwrap();
+        service
+            .set_item(
+                "work",
+                "token",
+                "Token",
+                HashMap::new(),
+                b"work",
+                "text/plain",
+                true,
+            )
+            .await
+            .unwrap();
+        let mut capture = service
+            .begin_capture("login", "new", "old", true)
+            .await
+            .unwrap();
+        for id in ["login", "work"] {
+            assert!(service.get_collection(id).await.unwrap().items.is_empty());
+        }
+        assert!(service.get_item_secret("login", "other").await.is_err());
+        assert!(service
+            .review_capture(&mut capture)
+            .await
+            .unwrap()
+            .0
+            .is_empty());
+        service.delete_collection("work").await.unwrap();
+        service
+            .create_collection("scratch", "Scratch")
+            .await
+            .unwrap();
+        put(&service, "new-id", "a", b"new token").await.unwrap();
+        put(&service, "junk", "other", b"background").await.unwrap();
+        let disk = tmp.service();
+        disk.unlock_with_master_key(key()).await.unwrap();
+        assert_eq!(read(&disk, "a").await, b"origin");
+        assert_eq!(read(&disk, "other").await, b"seed");
+        assert!(disk.get_item("login", "new-id").await.is_err());
+        assert!(disk.get_collection("scratch").await.is_err());
+        assert!(disk.get_item("work", "token").await.is_ok());
+
+        let (review, skipped) = service.review_capture(&mut capture).await.unwrap();
+        assert_eq!((review.len(), skipped), (2, 0));
+        assert!(review.iter().all(|r| r.kind == ChangeKind::Added));
+        service
+            .commit_capture(capture, "new", "old", false, &[0])
+            .await
+            .unwrap();
+        assert_eq!(read(&service, "new-id").await, b"new token");
+        assert_eq!(read(&service, "other").await, b"seed");
+        assert!(service.get_item("login", "junk").await.is_err());
+        assert!(service.get_collection("scratch").await.is_err());
+        assert!(service.get_item("work", "token").await.is_ok());
+        service.change_overlay("old", "enable").await.unwrap();
+        assert_eq!(read(&service, "a").await, b"origin");
+    }
+
+    #[tokio::test]
+    async fn clean_backup_and_restore_use_only_the_committed_view() {
+        let tmp = Temp::new();
+        let service = tmp.service();
+        service
+            .unlock_with_master_key(MasterKey::generate())
+            .await
+            .unwrap();
+        add(&service, "a").await;
+        let mut pending = service
+            .begin_capture("login", "next", "", true)
+            .await
+            .unwrap();
+        put(&service, "new", "a", b"temporary").await.unwrap();
+        let archive = service.export_vault_archive("test-export").await.unwrap();
+        service.review_capture(&mut pending).await.unwrap();
+        service
+            .commit_capture(pending, "next", "", true, &[0])
+            .await
+            .unwrap();
+        assert_eq!(read(&service, "a").await, b"seed");
+        service.change_overlay("next", "enable").await.unwrap();
+        assert_eq!(read(&service, "new").await, b"temporary");
+        let other = Temp::new();
+        let restored = other.service();
+        restored
+            .unlock_with_master_key(MasterKey::generate())
+            .await
+            .unwrap();
+        restored
+            .import_vault_archive(&archive, "test-export")
+            .await
+            .unwrap();
+        assert_eq!(restored.overlay_info().await.unwrap().len(), 1);
+        assert_eq!(read(&restored, "a").await, b"seed");
+        assert!(restored.get_item("login", "new").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn clean_capture_restores_on_lock_and_failed_review() {
+        let tmp = Temp::new();
+        let service = tmp.service();
+        let k = MasterKey::generate();
+        let key = || MasterKey::new(*k.as_bytes());
+        service.unlock_with_master_key(key()).await.unwrap();
+        add(&service, "a").await;
+        for lock in [false, true] {
+            let mut capture = service
+                .begin_capture("login", "new", "", true)
+                .await
+                .unwrap();
+            put(&service, "temp", "a", b"temporary").await.unwrap();
+            service.review_capture(&mut capture).await.unwrap();
+            if lock {
+                service.lock().await.unwrap();
+                assert!(service.get_item_metadata("login", "a").await.is_ok());
+                assert!(service.get_item_metadata("login", "temp").await.is_err());
+                service.unlock_with_master_key(key()).await.unwrap();
+                assert!(service.review_capture(&mut capture).await.is_err());
+            } else {
+                put(&service, "temp", "a", b"changed").await.unwrap();
+                assert!(service
+                    .commit_capture(capture, "new", "", false, &[0])
+                    .await
+                    .is_err());
+            }
+            assert_eq!(read(&service, "a").await, b"seed");
+        }
+    }
+
+    #[tokio::test]
     async fn capture_over_active_account_preserves_refresh_origin_and_disjoint_accounts() {
         let tmp = Temp::new();
         let service = tmp.service();
@@ -667,7 +800,10 @@ mod tests {
         add(&service, "a").await;
         add(&service, "other").await;
         put(&service, "a", "a", b"refreshed").await.unwrap();
-        let mut capture = service.begin_capture("login", "b", "").await.unwrap();
+        let mut capture = service
+            .begin_capture("login", "b", "", false)
+            .await
+            .unwrap();
         assert!(service.change_overlay("a", "disable").await.is_err());
         put(&service, "a", "a", b"second").await.unwrap();
         assert_eq!(read(&service, "a").await, b"second");
@@ -685,15 +821,56 @@ mod tests {
         service.lock().await.unwrap();
         service.unlock_with_master_key(key()).await.unwrap();
         assert_eq!(read(&service, "a").await, b"second-refresh");
-        assert!(service.change_overlay("a", "enable").await.is_err());
-        assert!(service.duplicate_groups("login").await.unwrap().is_empty());
         for (name, value) in [("a", b"refreshed".as_slice()), ("b", b"second-refresh")] {
-            service.change_overlay(name, "switch").await.unwrap();
+            service.change_overlay(name, "enable").await.unwrap();
             assert_eq!(read(&service, "a").await, value);
             assert_eq!(read(&service, "other").await, b"seed");
         }
         service.change_overlay("b", "disable").await.unwrap();
         assert_eq!(read(&service, "a").await, b"origin");
+    }
+
+    #[tokio::test]
+    async fn enabling_across_multiple_owners_is_all_or_nothing() {
+        let tmp = Temp::new();
+        let service = tmp.service();
+        service
+            .unlock_with_master_key(MasterKey::generate())
+            .await
+            .unwrap();
+        add(&service, "a").await;
+        add(&service, "b").await;
+        put(&service, "c", "c", b"origin").await.unwrap();
+        let mut capture = service
+            .begin_capture("login", "combined", "", false)
+            .await
+            .unwrap();
+        for id in ["a", "b", "c"] {
+            put(&service, id, id, b"combined").await.unwrap();
+        }
+        assert_eq!(
+            service.review_capture(&mut capture).await.unwrap().0.len(),
+            3
+        );
+        assert!(service
+            .commit_capture(capture, "combined", "", true, &[0, 1, 2])
+            .await
+            .unwrap()
+            .is_empty());
+
+        // An ambiguous third target must not leave either previous owner disabled.
+        put(&service, "dup", "c", b"duplicate").await.unwrap();
+        assert!(service.change_overlay("combined", "enable").await.is_err());
+        assert_eq!(read(&service, "a").await, b"seed");
+        assert_eq!(read(&service, "b").await, b"seed");
+        service.delete_item("login", "dup").await.unwrap();
+        assert_eq!(
+            service.change_overlay("combined", "enable").await.unwrap(),
+            ["a", "b"]
+        );
+        for id in ["a", "b", "c"] {
+            assert_eq!(read(&service, id).await, b"combined");
+        }
     }
 
     #[tokio::test]
@@ -708,7 +885,10 @@ mod tests {
             put(&service, id, id, b"origin").await.unwrap();
         }
         for (name, targets) in [("first", ["a", "b"]), ("second", ["b", "c"])] {
-            let mut capture = service.begin_capture("login", name, "").await.unwrap();
+            let mut capture = service
+                .begin_capture("login", name, "", false)
+                .await
+                .unwrap();
             for id in targets {
                 put(&service, id, id, name.as_bytes()).await.unwrap();
             }
@@ -722,7 +902,15 @@ mod tests {
         assert_eq!(read(&service, "a").await, b"origin");
         assert_eq!(read(&service, "b").await, b"second");
         assert_eq!(read(&service, "c").await, b"second");
-        service.change_overlay("first", "switch").await.unwrap();
+        assert_eq!(
+            service.change_overlay("first", "enable").await.unwrap(),
+            ["second"]
+        );
+        assert!(service
+            .change_overlay("first", "enable")
+            .await
+            .unwrap()
+            .is_empty());
         assert_eq!(read(&service, "a").await, b"first");
         assert_eq!(read(&service, "b").await, b"first");
         assert_eq!(read(&service, "c").await, b"origin");
@@ -739,13 +927,19 @@ mod tests {
             .await
             .unwrap();
         add(&service, "a").await;
-        let capture = service.begin_capture("login", "b", "").await.unwrap();
+        let capture = service
+            .begin_capture("login", "b", "", false)
+            .await
+            .unwrap();
         service.delete_item("login", "a").await.unwrap();
         put(&service, "other", "other", b"unrelated").await.unwrap();
         capture.cancel().await;
         assert_eq!(read(&service, "a").await, b"seed");
         assert_eq!(read(&service, "other").await, b"unrelated");
-        let mut capture = service.begin_capture("login", "b", "").await.unwrap();
+        let mut capture = service
+            .begin_capture("login", "b", "", false)
+            .await
+            .unwrap();
         put(&service, "a", "a", b"second").await.unwrap();
         service.review_capture(&mut capture).await.unwrap();
         put(&service, "a", "a", b"late").await.unwrap();
@@ -754,7 +948,10 @@ mod tests {
             .await
             .is_err());
         assert_eq!(read(&service, "a").await, b"seed");
-        let mut capture = service.begin_capture("login", "b", "").await.unwrap();
+        let mut capture = service
+            .begin_capture("login", "b", "", false)
+            .await
+            .unwrap();
         service.delete_item("login", "a").await.unwrap();
         put(&service, "new", "a", b"second").await.unwrap();
         service.review_capture(&mut capture).await.unwrap();
@@ -763,7 +960,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(read(&service, "a").await, b"seed");
-        service.change_overlay("b", "switch").await.unwrap();
+        service.change_overlay("b", "enable").await.unwrap();
         assert_eq!(read(&service, "new").await, b"second");
     }
 
@@ -799,7 +996,10 @@ mod tests {
             serde_json::from_value::<crate::StoredVaultData>(wire).unwrap(),
             data
         );
-        let pending = service.begin_capture("login", "pending", "").await.unwrap();
+        let pending = service
+            .begin_capture("login", "pending", "", false)
+            .await
+            .unwrap();
         put(&service, "a", "a", b"temporary").await.unwrap();
         let archive = service.export_vault_archive("test-export").await.unwrap();
         pending.cancel().await;
@@ -837,14 +1037,14 @@ mod tests {
         put(&service, "one", "a", b"one").await.unwrap();
         put(&service, "two", "a", b"two").await.unwrap();
         put(&service, "three", "b", b"three").await.unwrap();
-        let mut capture = service.begin_capture("login", "demo", "").await.unwrap();
-        assert_eq!(capture.counts(), (1, 1));
+        let mut capture = service
+            .begin_capture("login", "demo", "", false)
+            .await
+            .unwrap();
+        assert_eq!(capture.unique_count(), 1);
         service.delete_item("login", "two").await.unwrap();
         put(&service, "four", "b", b"four").await.unwrap();
         put(&service, "five", "c", b"five").await.unwrap();
-        let groups = service.duplicate_groups("login").await.unwrap();
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].attributes["service"], "b");
         let (items, excluded) = service.review_capture(&mut capture).await.unwrap();
         assert_eq!(excluded, 2);
         assert_eq!(items.len(), 1);
@@ -860,7 +1060,10 @@ mod tests {
             .unlock_with_master_key(MasterKey::generate())
             .await
             .unwrap();
-        let mut pending = service.begin_capture("login", "demo", "").await.unwrap();
+        let mut pending = service
+            .begin_capture("login", "demo", "", false)
+            .await
+            .unwrap();
         put(&service, "a", "a", b"initial").await.unwrap();
         service.review_capture(&mut pending).await.unwrap();
         put(&service, "a", "a", b"late").await.unwrap();

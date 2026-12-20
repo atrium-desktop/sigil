@@ -160,6 +160,9 @@ pub enum OverlayAction {
         /// Secret Service collection ID
         #[arg(short = 'c', long, default_value = "login")]
         collection: String,
+        /// Hide all Secret Service items for all clients. Only selected writes in -c survive
+        #[arg(long)]
+        clean: bool,
         /// Also keep a disabled snapshot of the original targets
         #[arg(long, value_name = "NAME")]
         save_previous: Option<String>,
@@ -173,21 +176,17 @@ pub enum OverlayAction {
         #[arg(last = true, value_name = "CMD")]
         command: Vec<String>,
     },
-    /// List visible items with identical attributes (IDs, labels and attributes only)
-    Duplicates {
-        /// Secret Service collection ID
-        #[arg(short = 'c', long, default_value = "login")]
-        collection: String,
-    },
-    /// Activate this account and atomically disable overlapping overlays
-    Switch { name: String },
-    /// Enable until explicitly disabled or deleted
+    /// Activate this account and atomically disable all overlapping overlays
     Enable { name: String },
     /// Reveal Origin, retaining the overlay's independent working state
     Disable { name: String },
     /// List overlays and their explicit activation states
     #[command(visible_alias = "ls")]
-    List,
+    List {
+        /// Group overlapping overlays by shared item and show lookup attributes
+        #[arg(long)]
+        conflicts: bool,
+    },
     /// Show the original target metadata without credential values
     Show { name: String },
     /// Disable and permanently remove an overlay
@@ -423,7 +422,16 @@ mod tests {
 
     #[test]
     fn overlay_commands_are_explicit_and_immutable() {
-        for action in ["enable", "switch", "disable", "show", "delete"] {
+        assert!(Cli::try_parse_from(["sigil", "overlay", "capture", "demo", "--clean"]).is_ok());
+        for args in [["--clean", "personal"], ["--clean-item", "id"]] {
+            assert!(Cli::try_parse_from(
+                ["sigil", "overlay", "capture", "demo"]
+                    .into_iter()
+                    .chain(args)
+            )
+            .is_err());
+        }
+        for action in ["enable", "disable", "show", "delete"] {
             assert!(Cli::try_parse_from(["sigil", "overlay", action, "demo"]).is_ok());
         }
         assert!(Cli::try_parse_from([
@@ -437,7 +445,8 @@ mod tests {
             "true"
         ])
         .is_ok());
-        for action in ["use", "record"] {
+        assert!(Cli::try_parse_from(["sigil", "overlay", "duplicates"]).is_err());
+        for action in ["use", "record", "switch"] {
             assert!(Cli::try_parse_from(["sigil", "overlay", action, "demo"]).is_err());
         }
         assert!(Cli::try_parse_from(["sigil", "profile", "list"]).is_err());

@@ -126,8 +126,8 @@ async fn get_login_secret(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn overlay_capture_refresh_conflict_and_delete() {
-    let _t = begin("e2e::overlay::overlay_capture_refresh_conflict_and_delete");
+async fn overlay_capture_refresh_enable_and_delete() {
+    let _t = begin("e2e::overlay::overlay_capture_refresh_enable_and_delete");
     let Some(daemon) = Daemon::builder("e2e-overlay")
         .unlocked_with(TEST_PASSWORD)
         .start()
@@ -163,6 +163,18 @@ async fn overlay_capture_refresh_conflict_and_delete() {
         .unwrap();
     let lbl: String = item_proxy.get_property("Label").await.unwrap();
     assert_eq!(lbl, "Password for 'antigravity' on 'gemini'");
+
+    // Hiding pre-existing items must never be reviewed as deletion.
+    let output = daemon.cli(&["overlay", "capture", "empty", "--clean", "--", "/bin/true"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("No net credential changes") && !text.contains("TOP_SECRET"));
+    assert_eq!(
+        get_login_secret(&conn, &session, "gemini", "antigravity")
+            .await
+            .unwrap(),
+        b"TOP_SECRET_TOKEN_A"
+    );
 
     // Start `sigil overlay capture agy-personal --save-previous agy-work --yes` with piped stdin.
     let mut child = Command::new(sigil_test_support::workspace::binary("sigil"))
@@ -252,10 +264,8 @@ async fn overlay_capture_refresh_conflict_and_delete() {
     let show = run(&["overlay", "show", "agy-personal"]);
     assert!(show.contains("service=gemini, username=antigravity"));
     assert!(!show.contains("TOP_SECRET"));
-    assert!(!daemon
-        .cli(&["overlay", "enable", "agy-work"])
-        .status
-        .success());
+    assert!(run(&["overlay", "enable", "agy-work"]).contains("Disabled overlay 'agy-personal'"));
+    assert!(run(&["overlay", "enable", "agy-personal"]).contains("Disabled overlay 'agy-work'"));
     assert!(!daemon
         .cli(&[
             "overlay",
@@ -325,12 +335,27 @@ async fn overlay_capture_refresh_conflict_and_delete() {
             .unwrap(),
         b"TOP_SECRET_TOKEN_A"
     );
-    // Capture a third login on the same attributes while work remains active.
+    // Keep an unrelated credential and a previously resolved path across both attempts.
+    put_login_secret(
+        &conn,
+        &session,
+        "Other",
+        "independent",
+        "user",
+        b"unrelated",
+    )
+    .await;
+    let filter = HashMap::from([("service", "independent")]);
+    let cached: Vec<OwnedObjectPath> = col.call("SearchItems", &(filter,)).await.unwrap();
+    assert_eq!(cached.len(), 1);
+    let svc = zbus::Proxy::new(&conn, SERVICE, SERVICE_PATH, IFACE_SERVICE)
+        .await
+        .unwrap();
     for cancel in [true, false] {
         let mut child = Command::new(sigil_test_support::workspace::binary("sigil"))
             .env_clear()
             .env("DBUS_SESSION_BUS_ADDRESS", daemon.bus_address())
-            .args(["overlay", "capture", "agy-yig", "--yes"])
+            .args(["overlay", "capture", "agy-yig", "--clean", "--yes"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -343,6 +368,15 @@ async fn overlay_capture_refresh_conflict_and_delete() {
         )
         .await;
         child.stdout = Some(stdout);
+        assert!(get_login_secret(&conn, &session, "gemini", "antigravity")
+            .await
+            .is_none());
+        let secrets: HashMap<OwnedObjectPath, SecretStruct> =
+            svc.call("GetSecrets", &(&cached, &session)).await.unwrap();
+        assert!(secrets.is_empty());
+        assert!(get_login_secret(&conn, &session, "independent", "user")
+            .await
+            .is_none());
         put_login_secret(&conn, &session, "Third", "gemini", "antigravity", b"third").await;
         if cancel {
             child.kill().unwrap();
@@ -364,12 +398,27 @@ async fn overlay_capture_refresh_conflict_and_delete() {
             assert!(output.status.success(), "{output:?}");
             assert!(String::from_utf8_lossy(&output.stderr).contains("agy-work"));
         }
+        assert_eq!(
+            get_login_secret(&conn, &session, "independent", "user")
+                .await
+                .unwrap(),
+            b"unrelated"
+        );
     }
+    let conflicts = run(&["overlay", "list", "--conflicts"]);
+    assert!(conflicts.contains("service=gemini, username=antigravity"));
+    assert!(conflicts
+        .lines()
+        .any(|line| line.contains("agy-yig") && line.contains("enabled")));
+    assert!(conflicts
+        .lines()
+        .any(|line| line.contains("agy-work") && line.contains("disabled")));
+    assert!(!conflicts.contains("TOP_SECRET"));
     for (name, secret) in [
         ("agy-work", b"TOP_SECRET_TOKEN_A".as_slice()),
         ("agy-yig", b"third"),
     ] {
-        run(&["overlay", "switch", name]);
+        run(&["overlay", "enable", name]);
         assert_eq!(
             get_login_secret(&conn, &session, "gemini", "antigravity")
                 .await
@@ -477,7 +526,35 @@ async fn overlay_persists_across_daemon_restart_and_post_boot_unlock() {
             b"runtime-update",
         )
         .await;
-        // Drop daemon1 -> kills daemon #1 cleanly.
+        // Stop the daemon during a clean capture with no Cancel or Commit.
+        let control = zbus::Proxy::new(
+            &conn,
+            SERVICE,
+            "/org/atrium/Sigil/Overlay",
+            "org.atrium.Sigil.Overlay2",
+        )
+        .await
+        .unwrap();
+        let _: u32 = control
+            .call("Begin", &("login", "pending", "", true))
+            .await
+            .unwrap();
+        put_login_secret(
+            &conn,
+            &session,
+            "temp",
+            "gemini",
+            "antigravity",
+            b"discard-on-restart",
+        )
+        .await;
+        assert_eq!(
+            get_login_secret(&conn, &session, "gemini", "antigravity")
+                .await
+                .unwrap(),
+            b"discard-on-restart"
+        );
+        drop(daemon1);
     }
 
     // Boot daemon #2 against the SAME vault_dir, initially LOCKED (real systemd/PAM boot path).
@@ -683,20 +760,20 @@ async fn review_is_peer_bound_and_cannot_cross_unlock() {
     let owner = connect_bus(daemon.bus_address()).await;
     let other = connect_bus(daemon.bus_address()).await;
     let path = "/org/atrium/Sigil/Overlay";
-    let iface = "org.atrium.Sigil.Overlay1";
+    let iface = "org.atrium.Sigil.Overlay2";
     let control = zbus::Proxy::new(&owner, SERVICE, path, iface)
         .await
         .unwrap();
     let stranger = zbus::Proxy::new(&other, SERVICE, path, iface)
         .await
         .unwrap();
-    let _: (u32, u32) = control
-        .call("Begin", &("login", "review", ""))
+    let _: u32 = control
+        .call("Begin", &("login", "review", "", false))
         .await
         .unwrap();
     let review: zbus::Result<(String, u32)> = stranger.call("Review", &()).await;
     assert!(review.is_err());
-    let commit: zbus::Result<()> = stranger.call("Commit", &(vec![0u32], false)).await;
+    let commit: zbus::Result<Vec<String>> = stranger.call("Commit", &(vec![0u32], false)).await;
     assert!(commit.is_err());
     let _: (String, u32) = control.call("Review", &()).await.unwrap();
     assert!(daemon.cli(&["lock"]).status.success());
@@ -706,14 +783,14 @@ async fn review_is_peer_bound_and_cannot_cross_unlock() {
         .success());
     let stale: zbus::Result<(String, u32)> = control.call("Review", &()).await;
     assert!(stale.is_err());
-    let _: (u32, u32) = stranger
-        .call("Begin", &("login", "fresh", ""))
+    let _: u32 = stranger
+        .call("Begin", &("login", "fresh", "", false))
         .await
         .unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn duplicate_diagnostics_are_read_only_and_metadata_only() {
-    let _t = begin("e2e::overlay::duplicate_diagnostics_are_read_only_and_metadata_only");
+async fn capture_skips_ambiguous_targets_without_disclosing_metadata() {
+    let _t = begin("e2e::overlay::capture_skips_ambiguous_targets_without_disclosing_metadata");
     let Some(daemon) = Daemon::builder("overlay-duplicates")
         .unlocked_with(TEST_PASSWORD)
         .start()
@@ -729,7 +806,6 @@ async fn duplicate_diagnostics_are_read_only_and_metadata_only() {
         .await
         .unwrap();
     put_login_secret(&conn, &session, "unique", "gemini", "different", b"private").await;
-    let mut ids = vec![];
     for label in ["first", "second\nlabel"] {
         let attrs = HashMap::from([("service", "gemini"), ("username", "antigravity")]);
         let props = HashMap::from([
@@ -742,40 +818,19 @@ async fn duplicate_diagnostics_are_read_only_and_metadata_only() {
             value: b"TOP_SECRET".to_vec(),
             content_type: "text/plain".into(),
         };
-        let (item, _): (OwnedObjectPath, OwnedObjectPath) = col
+        let _: (OwnedObjectPath, OwnedObjectPath) = col
             .call("CreateItem", &(props, payload, false))
             .await
             .unwrap();
-        ids.push(item.as_str().rsplit('/').next().unwrap().to_owned());
     }
-    let out = daemon.cli(&["overlay", "duplicates"]);
-    assert!(out.status.success(), "{out:?}");
-    let report = String::from_utf8(out.stdout).unwrap();
-    for expected in [
-        "1 duplicate",
-        "2 items",
-        "service=gemini, username=antigravity",
-        "first",
-        "second\\nlabel",
-        &ids[0],
-        &ids[1],
-    ] {
-        assert!(report.contains(expected), "{report}");
-    }
-    assert!(!report.contains("TOP_SECRET") && !report.contains("unique"));
     let capture = daemon.cli(&["overlay", "capture", "test", "-y", "--", "/bin/true"]);
     assert!(capture.status.success());
     let warnings = String::from_utf8(capture.stderr).unwrap();
-    assert!(warnings.contains("sigil overlay duplicates -c login"));
+    assert!(warnings.contains("skipped 1 target") && warnings.contains("identical attributes"));
     assert!(!warnings.contains("antigravity"));
-    assert_eq!(
-        daemon.cli(&["overlay", "duplicates", "-c", "login"]).stdout,
-        report.as_bytes()
-    );
-    assert!(!daemon
-        .cli(&["overlay", "duplicates", "-c", "missing"])
-        .status
-        .success());
-    assert!(daemon.cli(&["lock"]).status.success());
-    assert!(!daemon.cli(&["overlay", "duplicates"]).status.success());
+    let output = String::from_utf8(capture.stdout).unwrap();
+    assert!(output.contains("No net credential changes"));
+    assert!(!output.contains("TOP_SECRET"));
+    let items: Vec<OwnedObjectPath> = col.get_property("Items").await.unwrap();
+    assert_eq!(items.len(), 3);
 }

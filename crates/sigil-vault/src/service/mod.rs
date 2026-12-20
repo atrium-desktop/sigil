@@ -1,6 +1,4 @@
-pub use state::overlay::{
-    Capture, ChangeKind, DuplicateGroup, OverlayInfo, OverlayMap, ReviewItem,
-};
+pub use state::overlay::{Capture, ChangeKind, OverlayInfo, OverlayMap, OverlayTarget, ReviewItem};
 pub mod state;
 
 pub use state::{CollectionRecord, ItemMetadata, ItemRecord, SigilService};

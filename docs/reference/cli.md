@@ -146,27 +146,46 @@ An overlay holds an immutable snapshot of selected Secret Service items. Origin 
 
 ```bash
 sigil overlay capture personal
-sigil overlay capture work
-sigil overlay switch personal
+sigil overlay capture work --clean
+sigil overlay enable personal
 sigil overlay list
+sigil overlay list --conflicts
 sigil overlay show personal
 sigil overlay disable personal
-sigil overlay enable personal
 sigil overlay delete personal
 ```
 
-Use `sigil overlay duplicates` (default `login`) or `sigil overlay duplicates -c ID` to inspect a collection while unlocked. This read-only command groups visible items by their complete attributes and lists item IDs and labels. Different saved accounts may share attributes safely. Only items visible together count as duplicates. The report contains no secret values, but labels and attributes may identify accounts. Review them before sharing output.
+**Capture a second account without signing out**
 
-Capture skips a group if it was ambiguous at either the start or the end of capture. The diagnostic shows the current view, so a group that has since disappeared may no longer be listed. Check the owning application before making changes. Sigil never merges or removes duplicates automatically.
+**Global effect.** During `--clean`, every Secret Service client sees an initially empty set of items across **all collections**. Existing collections and the default alias remain available. Clients share the same temporary view, so new writes are visible to other clients. All unselected writes, including background token refreshes and writes to other collections, are discarded. Applications that cannot find a key may create a replacement or change local files. Sigil cannot undo those external changes.
+
+1. Quit the app and its background processes without signing out. Signing out may revoke the old session on the server. Pause other applications that use the keyring.
+2. Run `sigil overlay capture work --clean`. If the previous login only lives in Origin, add `--save-previous personal` to preserve a separate snapshot of the selected targets.
+3. Wait for the capture prompt, reopen the app and sign in to the new account. Press Enter in Sigil and select the relevant items. Only the final items in the capture collection (`login` by default, selectable with `-c ID`) are eligible. Avoid `--yes` if other applications may write to that collection.
+4. After saving, quit the app before switching back with `sigil overlay enable personal`, then reopen it. Use `--restore` during capture to save the new account disabled and return immediately to the original view.
+
+Hiding existing items never counts as a deletion. Only the selected targets enter the new overlay. Other original items become visible again according to normal overlay activation rules. If the application writes a different set of attributes for each login, these targets may coexist. Inspect them with `list --conflicts`.
+
+Cancelling, disconnecting, locking, or completing an empty capture discards the temporary view. Backups and a restarted daemon use committed state. Clean capture affects Secret Service items only. It does not clear files, browser cookies, process memory or portal-derived secrets. If the app still shows the old account, close it and cancel the capture.
+
+**Inspect account overlap**
+
+`list` shows enabled and disabled overlays. `list --conflicts` groups them by shared collection and complete lookup attributes, with each snapshot's label and activation state. An overlay may appear under several items. Two overlays conflict only if they share a target directly. Attributes and labels can identify accounts. Review output before sharing it.
+
+**Ordinary capture**
+
+If multiple visible items in the same collection have identical attributes at the start or end of capture, Sigil cannot identify a unique target. Review reports how many targets it skipped. Sigil leaves those items alone. Saved accounts can share targets safely.
 
 Start capture before signing in. The timer and event counts show collection activity. Press **Enter** to review the changes. Multiple writes can affect one item. A fresh encrypted write of the same value can also appear as a modification. The CLI never receives secret bytes. Review labels and attributes before selecting anything, as other applications may write to the same collection.
 
 - Use **↑/↓** and **Space** to select items, **Enter** to confirm, or **Esc** to cancel. Piped input accepts comma-separated indices or `all`. A single item uses a yes/no prompt.
 - `-c ID` selects a collection by ID. `--save-previous NAME` also creates a disabled snapshot of the selected baseline entries. `--restore` saves the new overlay disabled and restores the previous view of the selected items, including any active account.
 - `-y` confirms all eligible changes. Manual capture still ends with Enter. `-- COMMAND [ARGS...]` ends capture when the command exits successfully. Cancellation or a failed command discards temporary writes. Uncovered writes remain in Origin.
-- Start another capture directly while the first account is active. During capture, **all active overlay targets in the chosen collection** accept temporary writes visible to applications. Disk and backups retain the pre-capture working copies. Only selected changes enter the new overlay. Other temporary writes, including background refreshes, are discarded on commit, cancellation, disconnect or lock. Keep the capture short and pause unrelated clients that refresh credentials. Ambiguous attribute groups in either snapshot are excluded.
+- During ordinary capture, **all active overlay targets in the chosen collection** accept temporary writes visible to applications. Disk and backups retain the pre-capture working copies. Only selected changes enter the new overlay. Other temporary writes, including background refreshes, are discarded on commit, cancellation, disconnect or lock. Keep the capture short and pause unrelated clients that refresh credentials. Ambiguous attribute groups in either snapshot are excluded.
 - Targets match on collection ID and the complete attribute map. A new key outside the selected set belongs to Origin. Disable the overlay before changing a covered key's attributes. An absent target is distinct from an empty value.
-- `enable` and `disable` are idempotent. Disjoint overlays may be enabled together. `enable` rejects conflicts. Use `switch NAME` to activate an existing account in one vault transaction. Both switching and activating a new capture disable each overlapping overlay in full, retaining its latest pre-switch working copy. Targets exclusive to a displaced overlay return to Origin. Disjoint overlays remain active. `delete` reveals Origin and discards both the snapshot and the working copy. No overwrite flag exists.
+- `enable NAME` and capture without `--restore` activate the requested overlay in one vault transaction. They disable and list every active overlay that shares even one target. Each displaced overlay keeps its latest working copy. Its unshared targets return to Origin. Unrelated overlays stay active.
+- For example, if `personal` covers A and B and `work` covers B and C, enabling `work` disables all of `personal`. A returns to Origin. B and C use `work`. Disabling `work` returns B and C to Origin. To resume `personal`, enable it again.
+- Repeating `enable` or `disable` preserves the working copy. Deleting an overlay discards its snapshot and working copy. Deleting an active overlay also reveals Origin for its targets.
 
 Enabled overlays resume with their latest working values after unlock, including after daemon or system restart. Management commands require an unlocked vault. Restart applications that cache credentials when switching. An overlay cannot renew an expired remote login or isolate files, browser cookies or process memory.
 

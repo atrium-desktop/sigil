@@ -83,7 +83,7 @@ impl Manager {
     }
 }
 
-#[zbus::interface(name = "org.atrium.Sigil.Overlay1")]
+#[zbus::interface(name = "org.atrium.Sigil.Overlay2")]
 impl Manager {
     async fn begin(
         &self,
@@ -92,7 +92,8 @@ impl Manager {
         collection: &str,
         name: &str,
         previous: &str,
-    ) -> fdo::Result<(u32, u32)> {
+        clean: bool,
+    ) -> fdo::Result<u32> {
         let mut pending = self.pending.lock().await;
         let peer = peer(conn, header).await?;
         pending.take_if(|p| !p.capture.is_current(&self.service));
@@ -101,17 +102,17 @@ impl Manager {
         }
         let capture = self
             .service
-            .begin_capture(collection, name, previous)
+            .begin_capture(collection, name, previous, clean)
             .await
             .map_err(failed)?;
-        let counts = capture.counts();
+        let count = capture.unique_count();
         *pending = Some(Pending {
             peer,
             name: name.into(),
             previous: previous.into(),
             capture,
         });
-        Ok(counts)
+        Ok(count)
     }
 
     async fn review(
@@ -153,7 +154,7 @@ impl Manager {
         #[zbus(header)] header: Header<'_>,
         selected: Vec<u32>,
         restore: bool,
-    ) -> fdo::Result<()> {
+    ) -> fdo::Result<Vec<String>> {
         let caller = peer(conn, header).await?;
         let mut pending = self.pending.lock().await;
         let p = pending
@@ -173,34 +174,20 @@ impl Manager {
         #[zbus(header)] header: Header<'_>,
         name: &str,
         action: &str,
-    ) -> fdo::Result<()> {
+    ) -> fdo::Result<Vec<String>> {
         peer(conn, header).await?;
         let mut pending = self.pending.lock().await;
         pending.take_if(|p| !p.capture.is_current(&self.service));
         if pending.is_some() {
             return Err(failed("Finish capture before changing activation"));
         }
-        self.service
+        let disabled = self
+            .service
             .change_overlay(name, action)
             .await
             .map_err(failed)?;
         sync_dbus_objects(conn, &self.service, &self.sessions).await;
-        Ok(())
-    }
-
-    async fn duplicates(
-        &self,
-        #[zbus(connection)] conn: &Connection,
-        #[zbus(header)] header: Header<'_>,
-        collection: &str,
-    ) -> fdo::Result<String> {
-        peer(conn, header).await?;
-        let groups = self
-            .service
-            .duplicate_groups(collection)
-            .await
-            .map_err(failed)?;
-        serde_json::to_string(&groups).map_err(failed)
+        Ok(disabled)
     }
 
     async fn list(

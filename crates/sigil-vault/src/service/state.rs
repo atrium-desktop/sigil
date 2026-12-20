@@ -187,7 +187,12 @@ impl SigilService {
         let mut inner = self.inner.write().await;
         self.lock_tx
             .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
-        inner.stage = None;
+        if let Some(stage) = inner.stage.take() {
+            // Locked searches must see committed metadata, not temporary items.
+            if stage.restore(&mut inner.collections).is_err() {
+                inner.collections.clear();
+            }
+        }
         inner.overlays.clear();
         if inner.locked_key.take().is_some() {
             info!("Master key cleared from LockedMemoryBox. Credential service locked.");
@@ -297,6 +302,13 @@ impl SigilService {
             return Err(SigilError::CorruptData(
                 "Previously loaded vault disappeared".into(),
             ));
+        } else if let Some(stage) = &inner.stage {
+            // An empty vault may have no backing file yet.
+            if stage.is_clean() {
+                let mut original = HashMap::new();
+                stage.restore(&mut original)?;
+                inner.collections = original;
+            }
         }
         inner.stage = None;
         inner.locked_key = Some(locked_key);
@@ -759,7 +771,7 @@ impl SigilService {
     {
         let write_guard = self.write_lock.clone().lock_owned().await;
         let (store, version, master_key, next_collections, next_overlays, vault_data, result) = {
-            let inner = self.inner.read().await;
+            let mut inner = self.inner.write().await;
             let locked_key = inner.locked_key.as_ref().ok_or(SigilError::Locked)?;
             if matches!(operation, Write::Management) && inner.stage.is_some() {
                 return Err(SigilError::InvalidRequest(
@@ -767,16 +779,27 @@ impl SigilService {
                 ));
             }
             let mut next = inner.collections.clone();
+            // The clean view is volatile and has no overlay owners. Publish
+            // successful edits under this lock without ever submitting a save.
+            if matches!(operation, Write::Application)
+                && inner.stage.as_ref().is_some_and(|s| s.is_clean())
+            {
+                let result = mutate(&mut next, &mut OverlayMap::new(), locked_key)?;
+                inner.collections = next;
+                return Ok(result);
+            }
             let mut overlays = inner.overlays.clone();
             let result = mutate(&mut next, &mut overlays, locked_key)?;
-            let data = if overlays.is_empty() {
+            let projection = inner
+                .stage
+                .as_ref()
+                .filter(|_| matches!(operation, Write::Application));
+            let data = if overlays.is_empty() && projection.is_none() {
                 build_stored_vault_data(&next, OverlayMap::new())
             } else {
                 let mut origin = next.clone();
-                if let Some(stage) = &inner.stage {
-                    if matches!(operation, Write::Application) {
-                        stage.restore(&mut origin)?;
-                    }
+                if let Some(stage) = projection {
+                    stage.restore(&mut origin)?;
                 }
                 let mut stored_overlays = overlays.clone();
                 overlay::swap_enabled(&mut origin, &mut stored_overlays)?;

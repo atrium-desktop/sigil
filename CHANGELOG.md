@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Start with empty Secret Service collections using `sigil overlay capture work --clean`. All clients share this temporary view. Only selected items in the capture collection can be saved.
+- Inspect direct overlap by shared item with `sigil overlay list --conflicts`.
+
+### Breaking changes
+- Replace `sigil overlay switch NAME` with `sigil overlay enable NAME`. Enabling an overlay now atomically disables every overlapping overlay. Both enable and capture report which overlays were disabled.
+- Removed `sigil overlay duplicates`. Capture review reports skipped ambiguous targets directly.
+- Upgrade the CLI and daemon together. The private D-Bus interface is now `org.atrium.Sigil.Overlay2`. Begin takes a clean capture flag and returns the unique baseline count. List returns structured targets. Commit and Change return disabled overlay names. Duplicates was removed. The vault format is unchanged.
+
 ## [1.4.8] - 2026-12-20
 
 ### Added

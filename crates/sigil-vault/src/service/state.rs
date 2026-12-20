@@ -1,9 +1,11 @@
+pub mod overlay;
 use crate::crypto::{
     decrypt_xchacha20poly1305, derive_app_secret, derive_item_key, encrypt_xchacha20poly1305,
     LockedKeyBox, MasterKey,
 };
 use crate::domain::{LockState, Namespace, Purpose, Result, SecretBytes, SigilError, Subject};
 use crate::store::{FileVaultStore, StoredCollection, StoredItem, StoredVaultData};
+use overlay::OverlayMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -28,7 +30,7 @@ pub struct ItemMetadata {
     pub modified_at: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ItemRecord {
     pub id: String,
     pub label: String,
@@ -61,10 +63,46 @@ pub struct CollectionRecord {
     pub modified_at: u64,
 }
 
+fn seal_item(key: &LockedKeyBox, id: &str, secret: &[u8]) -> Result<Vec<u8>> {
+    let item_key = derive_item_key(&key.to_master_key(), id);
+    Ok(encrypt_xchacha20poly1305(&item_key, secret, b"")?)
+}
+
+impl CollectionRecord {
+    fn put(
+        &mut self,
+        key: &LockedKeyBox,
+        id: &str,
+        label: &str,
+        attributes: HashMap<String, String>,
+        secret: &[u8],
+        content_type: &str,
+    ) -> Result<()> {
+        let now = current_timestamp();
+        let created_at = self.items.get(id).map_or(now, |i| i.created_at);
+        let encrypted_secret = seal_item(key, id, secret)?;
+        self.items.insert(
+            id.into(),
+            ItemRecord {
+                id: id.into(),
+                label: label.into(),
+                attributes,
+                encrypted_secret,
+                content_type: content_type.into(),
+                created_at,
+                modified_at: now,
+            },
+        );
+        Ok(())
+    }
+}
+
 struct ServiceInner {
     store: FileVaultStore,
+    version: Option<crate::store::file_store::DataVersion>,
     locked_key: Option<LockedKeyBox>,
     collections: HashMap<String, CollectionRecord>,
+    overlays: OverlayMap,
 }
 
 #[derive(Clone)]
@@ -72,6 +110,7 @@ pub struct SigilService {
     inner: Arc<RwLock<ServiceInner>>,
     write_lock: Arc<Mutex<()>>,
     unlock_tx: Arc<watch::Sender<u64>>,
+    lock_tx: Arc<watch::Sender<u64>>,
 }
 
 impl SigilService {
@@ -94,11 +133,14 @@ impl SigilService {
         Self {
             inner: Arc::new(RwLock::new(ServiceInner {
                 store,
+                version: None,
                 locked_key: None,
                 collections,
+                overlays: Default::default(),
             })),
             write_lock: Arc::new(Mutex::new(())),
             unlock_tx: Arc::new(unlock_tx),
+            lock_tx: Arc::new(watch::channel(0).0),
         }
     }
 
@@ -107,6 +149,11 @@ impl SigilService {
     /// native IPC, interactive prompt, or recovery).
     pub fn subscribe_unlock(&self) -> watch::Receiver<u64> {
         self.unlock_tx.subscribe()
+    }
+
+    /// Invalidates in-flight work even if the vault was already locked.
+    pub fn subscribe_lock(&self) -> watch::Receiver<u64> {
+        self.lock_tx.subscribe()
     }
 
     pub async fn lock_state(&self) -> LockState {
@@ -128,7 +175,11 @@ impl SigilService {
     }
 
     pub async fn lock(&self) -> Result<()> {
+        // Do not wait for a slow filesystem before revoking access.
         let mut inner = self.inner.write().await;
+        self.lock_tx
+            .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+        inner.overlays.clear();
         if inner.locked_key.take().is_some() {
             info!("Master key cleared from LockedMemoryBox. Credential service locked.");
         }
@@ -148,28 +199,39 @@ impl SigilService {
     }
 
     pub async fn unlock_with_master_key(&self, key: MasterKey) -> Result<()> {
+        let epoch = *self.lock_tx.borrow();
+        self.finish_unlock(key, epoch).await
+    }
+
+    async fn finish_unlock(&self, key: MasterKey, epoch: u64) -> Result<()> {
+        let _write = self.write_lock.lock().await;
         let store = {
             let inner = self.inner.read().await;
             inner.store.clone()
         };
         let key_for_load = MasterKey::new(*key.as_bytes());
-        let loaded = tokio::task::spawn_blocking(move || -> Result<Option<StoredVaultData>> {
-            if store.exists() {
-                Ok(Some(store.load(&key_for_load)?))
-            } else {
-                Ok(None)
-            }
-        })
-        .await
-        .map_err(|e| SigilError::StorageFailure(format!("vault load task failed: {e}")))??;
+        let loaded = tokio::task::spawn_blocking(move || store.load_versioned(&key_for_load))
+            .await
+            .map_err(|e| SigilError::StorageFailure(format!("vault load task failed: {e}")))??;
 
         let mut inner = self.inner.write().await;
+        if *self.lock_tx.borrow() != epoch {
+            return Err(SigilError::Cancelled);
+        }
+        let locked_key = LockedKeyBox::try_new(&key).map_err(|err| {
+            SigilError::StorageFailure(format!(
+                "Unable to protect master key memory (check RLIMIT_MEMLOCK): {err}"
+            ))
+        })?;
         let now = current_timestamp();
-        if let Some(data) = loaded {
-            inner.collections.clear();
+        if let Some((data, version)) = loaded {
+            let mut collections = HashMap::new();
             for col in data.collections {
                 let mut items = HashMap::new();
                 for item in col.items {
+                    if items.contains_key(&item.id) {
+                        return Err(SigilError::CorruptData("Duplicate item ID".into()));
+                    }
                     items.insert(
                         item.id.clone(),
                         ItemRecord {
@@ -193,7 +255,10 @@ impl SigilService {
                 } else {
                     col.modified_at
                 };
-                inner.collections.insert(
+                if collections.contains_key(&col.id) {
+                    return Err(SigilError::CorruptData("Duplicate collection ID".into()));
+                }
+                collections.insert(
                     col.id.clone(),
                     CollectionRecord {
                         id: col.id,
@@ -204,9 +269,10 @@ impl SigilService {
                     },
                 );
             }
+            let mut overlays = data.overlays;
+            overlay::swap_enabled(&mut collections, &mut overlays)?;
             // Ensure default login collection always present
-            inner
-                .collections
+            collections
                 .entry("login".to_string())
                 .or_insert_with(|| CollectionRecord {
                     id: "login".to_string(),
@@ -215,15 +281,23 @@ impl SigilService {
                     created_at: now,
                     modified_at: now,
                 });
+            inner.collections = collections;
+            inner.overlays = overlays;
+            inner.version = Some(version);
+        } else if inner.version.is_some() {
+            return Err(SigilError::CorruptData(
+                "Previously loaded vault disappeared".into(),
+            ));
         }
-        inner.locked_key = Some(LockedKeyBox::new(&key));
-        drop(inner);
+        inner.locked_key = Some(locked_key);
         self.unlock_tx.send_modify(|gen| *gen = gen.wrapping_add(1));
+        drop(inner);
         info!("Credential service successfully unlocked (key memory-locked).");
         Ok(())
     }
 
     pub async fn unlock_with_password(&self, password: &str) -> Result<()> {
+        let epoch = *self.lock_tx.borrow();
         let store = {
             let inner = self.inner.read().await;
             inner.store.clone()
@@ -246,7 +320,7 @@ impl SigilService {
         })
         .await
         .map_err(|e| SigilError::CryptoFailure(format!("unlock task failed: {e}")))??;
-        self.unlock_with_master_key(key).await
+        self.finish_unlock(key, epoch).await
     }
 
     pub async fn rotate_password(&self, old_password: &str, new_password: &str) -> Result<()> {
@@ -262,6 +336,7 @@ impl SigilService {
     }
 
     pub async fn recover_and_sync(&self, recovery_secret: &str, new_password: &str) -> Result<()> {
+        let epoch = *self.lock_tx.borrow();
         let store = {
             let inner = self.inner.read().await;
             inner.store.clone()
@@ -271,7 +346,7 @@ impl SigilService {
         let key = tokio::task::spawn_blocking(move || store.recover_and_sync(&rec, &new_pwd))
             .await
             .map_err(|e| SigilError::CryptoFailure(format!("recovery task failed: {e}")))??;
-        self.unlock_with_master_key(key).await
+        self.finish_unlock(key, epoch).await
     }
 
     /// Enrolls an emergency recovery key into Slot 1 while the vault is unlocked.
@@ -289,6 +364,7 @@ impl SigilService {
 
     /// Unlocks the vault using the emergency recovery key from Slot 1.
     pub async fn unlock_with_recovery_key(&self, recovery_key: &str) -> Result<()> {
+        let epoch = *self.lock_tx.borrow();
         let store = {
             let inner = self.inner.read().await;
             inner.store.clone()
@@ -299,7 +375,7 @@ impl SigilService {
             .map_err(|e| {
                 SigilError::CryptoFailure(format!("recovery unlock task failed: {e}"))
             })??;
-        self.unlock_with_master_key(key).await
+        self.finish_unlock(key, epoch).await
     }
 
     pub async fn derive_app_secret(
@@ -403,7 +479,14 @@ impl SigilService {
         item_id: &str,
         new_attributes: HashMap<String, String>,
     ) -> Result<()> {
-        self.mutate_and_persist(|collections, _| {
+        self.transact(|collections, overlays, _| {
+            overlay::check_rekey(
+                collections,
+                overlays,
+                collection_id,
+                item_id,
+                &new_attributes,
+            )?;
             let col = collections.get_mut(collection_id).ok_or_else(|| {
                 SigilError::NotFound(format!("Collection {collection_id} not found"))
             })?;
@@ -464,9 +547,18 @@ impl SigilService {
             .ok_or_else(|| SigilError::NotFound(format!("Item {item_id} not found")))
     }
 
-    /// Decrypts an individual secret on-demand strictly when requested.
-    /// Plaintext is never resident in daemon memory and is wiped on drop.
     pub async fn get_item_secret(&self, collection_id: &str, item_id: &str) -> Result<SecretBytes> {
+        self.item_payload(collection_id, item_id)
+            .await
+            .map(|(bytes, _)| bytes)
+    }
+
+    /// Read the value and its content type under the same view lock.
+    pub async fn item_payload(
+        &self,
+        collection_id: &str,
+        item_id: &str,
+    ) -> Result<(SecretBytes, String)> {
         let inner = self.inner.read().await;
         let locked_key = inner.locked_key.as_ref().ok_or(SigilError::Locked)?;
         let col = inner
@@ -482,7 +574,7 @@ impl SigilService {
             let volume_key = MasterKey::new(*key_bytes);
             let item_key = derive_item_key(&volume_key, &item.id);
             let decrypted = decrypt_xchacha20poly1305(&item_key, &item.encrypted_secret, b"")?;
-            Ok(decrypted)
+            Ok((decrypted, item.content_type.clone()))
         })
     }
 
@@ -497,43 +589,79 @@ impl SigilService {
         content_type: &str,
         replace: bool,
     ) -> Result<()> {
-        self.mutate_and_persist(|collections, locked_key| {
-            let encrypted_secret = locked_key.expose_key(|key_bytes| {
-                let volume_key = MasterKey::new(*key_bytes);
-                let item_key = derive_item_key(&volume_key, item_id);
-                encrypt_xchacha20poly1305(&item_key, secret, b"")
-            })?;
-
+        self.transact(|collections, overlays, locked_key| {
+            overlay::check_rekey(collections, overlays, collection_id, item_id, &attributes)?;
             let col = collections.get_mut(collection_id).ok_or_else(|| {
                 SigilError::NotFound(format!("Collection {collection_id} not found"))
             })?;
-
-            let now = current_timestamp();
-            if let Some(existing) = col.items.get_mut(item_id) {
-                if !replace {
-                    return Err(SigilError::AlreadyExists(format!(
-                        "Item {item_id} already exists"
-                    )));
-                }
-                existing.label = label.to_string();
-                existing.attributes = attributes;
-                existing.encrypted_secret = encrypted_secret;
-                existing.content_type = content_type.to_string();
-                existing.modified_at = now;
-            } else {
-                col.items.insert(
-                    item_id.to_string(),
-                    ItemRecord {
-                        id: item_id.to_string(),
-                        label: label.to_string(),
-                        attributes,
-                        encrypted_secret,
-                        content_type: content_type.to_string(),
-                        created_at: now,
-                        modified_at: now,
-                    },
-                );
+            if !replace && col.items.contains_key(item_id) {
+                return Err(SigilError::AlreadyExists(format!(
+                    "Item {item_id} already exists"
+                )));
             }
+            col.put(locked_key, item_id, label, attributes, secret, content_type)
+        })
+        .await
+    }
+
+    /// Resolve exact replace targets and commit the mutation in one writer turn.
+    pub async fn create_item(
+        &self,
+        collection_id: &str,
+        label: &str,
+        attributes: HashMap<String, String>,
+        secret: &[u8],
+        content_type: &str,
+        replace: bool,
+    ) -> Result<(String, bool)> {
+        self.transact(|collections, _, locked_key| {
+            let col = collections.get_mut(collection_id).ok_or_else(|| {
+                SigilError::NotFound(format!("Collection {collection_id} not found"))
+            })?;
+            let existing = if replace {
+                let mut matches = col
+                    .items
+                    .values()
+                    .filter(|item| item.attributes == attributes);
+                let first = matches.next().map(|item| item.id.clone());
+                if matches.next().is_some() {
+                    return Err(SigilError::AlreadyExists(
+                        "Multiple items match the replacement attributes".into(),
+                    ));
+                }
+                first
+            } else {
+                None
+            };
+            let changed = existing.is_some();
+            let id = existing.unwrap_or_else(|| loop {
+                let id = format!("i_{}", rand::random::<u64>());
+                if !col.items.contains_key(&id) {
+                    break id;
+                }
+            });
+            col.put(locked_key, &id, label, attributes, secret, content_type)?;
+            Ok((id, changed))
+        })
+        .await
+    }
+
+    /// SetSecret may neither resurrect a deleted item nor roll back its metadata.
+    pub async fn update_item_secret(
+        &self,
+        collection_id: &str,
+        item_id: &str,
+        secret: &[u8],
+        content_type: &str,
+    ) -> Result<()> {
+        self.mutate_and_persist(|collections, key| {
+            let item = collections
+                .get_mut(collection_id)
+                .and_then(|col| col.items.get_mut(item_id))
+                .ok_or_else(|| SigilError::NotFound(format!("Item {item_id} not found")))?;
+            item.encrypted_secret = seal_item(key, item_id, secret)?;
+            item.content_type = content_type.to_string();
+            item.modified_at = current_timestamp();
             Ok(())
         })
         .await
@@ -603,41 +731,73 @@ impl SigilService {
     where
         F: FnOnce(&mut HashMap<String, CollectionRecord>, &LockedKeyBox) -> Result<()>,
     {
-        let _write_guard = self.write_lock.lock().await;
-        let (store, master_key, next_collections, vault_data) = {
+        self.transact(|collections, _, key| mutate(collections, key))
+            .await
+    }
+
+    // The runtime index contains the effective view. Disk always contains
+    // Origin plus separate working copies, committed in the same envelope.
+    async fn transact<F, T>(&self, mutate: F) -> Result<T>
+    where
+        F: FnOnce(
+            &mut HashMap<String, CollectionRecord>,
+            &mut OverlayMap,
+            &LockedKeyBox,
+        ) -> Result<T>,
+    {
+        let write_guard = self.write_lock.clone().lock_owned().await;
+        let (store, version, master_key, next_collections, next_overlays, vault_data, result) = {
             let inner = self.inner.read().await;
             let locked_key = inner.locked_key.as_ref().ok_or(SigilError::Locked)?;
-            let mut next_collections = inner.collections.clone();
-            mutate(&mut next_collections, locked_key)?;
-            let vault_data = build_stored_vault_data(&next_collections);
+            let mut next = inner.collections.clone();
+            let mut overlays = inner.overlays.clone();
+            let result = mutate(&mut next, &mut overlays, locked_key)?;
+            let data = if overlays.is_empty() {
+                build_stored_vault_data(&next, OverlayMap::new())
+            } else {
+                let mut origin = next.clone();
+                let mut stored_overlays = overlays.clone();
+                overlay::swap_enabled(&mut origin, &mut stored_overlays)?;
+                build_stored_vault_data(&origin, stored_overlays)
+            };
             (
                 inner.store.clone(),
+                inner.version,
                 locked_key.to_master_key(),
-                next_collections,
-                vault_data,
+                next,
+                overlays,
+                data,
+                result,
             )
         };
-
-        tokio::task::spawn_blocking(move || store.save(&master_key, &vault_data))
-            .await
-            .map_err(|e| SigilError::StorageFailure(format!("vault save task failed: {e}")))??;
-
-        let mut inner = self.inner.write().await;
-        if inner.locked_key.is_none() {
-            // Vault was locked while the save was in flight: preserve the wiped
-            // locked state; disk already has the persisted mutation for next unlock.
-            return Ok(());
-        }
-        inner.collections = next_collections;
-        Ok(())
+        // Once submitted, the blocking task owns both the writer permit and
+        // publication. Cancelling the caller must not detach a stale disk write.
+        let shared = self.inner.clone();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let _guard = write_guard;
+            let committed = store.save_if_current(&master_key, &vault_data, version)?;
+            let mut inner = shared.blocking_write();
+            inner.version = Some(committed);
+            if inner.locked_key.is_some() {
+                inner.collections = next_collections;
+                inner.overlays = next_overlays;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| SigilError::StorageFailure(format!("vault save task failed: {e}")))??;
+        Ok(result)
     }
 
     /// Exports the entire unlocked vault into an encrypted, portable backup archive.
     pub async fn export_vault_archive(&self, export_password: &str) -> Result<Vec<u8>> {
-        let (collections, master_key) = {
+        let (collections, mut overlays, master_key) = {
             let inner = self.inner.read().await;
             let locked_key = inner.locked_key.as_ref().ok_or(SigilError::Locked)?;
-            (inner.collections.clone(), locked_key.to_master_key())
+            let mut origin = inner.collections.clone();
+            let mut overlays = inner.overlays.clone();
+            overlay::swap_enabled(&mut origin, &mut overlays)?;
+            (origin, overlays, locked_key.to_master_key())
         };
 
         let mut export_cols = Vec::new();
@@ -665,15 +825,6 @@ impl SigilService {
             });
         }
 
-        let payload = VaultArchivePayload {
-            exported_at: current_timestamp(),
-            collections: export_cols,
-        };
-
-        let payload_bytes = zeroize::Zeroizing::new(serde_json::to_vec(&payload).map_err(|e| {
-            SigilError::StorageFailure(format!("Export serialization failed: {e}"))
-        })?);
-
         let salt = crate::crypto::generate_salt(crate::crypto::DEFAULT_SALT_LEN);
         let kdf_params = crate::crypto::KdfParams::default();
         let export_pwd = zeroize::Zeroizing::new(export_password.to_owned());
@@ -689,12 +840,24 @@ impl SigilService {
         .await
         .map_err(|e| SigilError::CryptoFailure(format!("export KDF task failed: {e}")))??;
 
+        let version = if overlays.is_empty() { 1 } else { 2 };
+        overlay::rewrap(&mut overlays, &master_key, &derived_key)?;
+        let payload = VaultArchivePayload {
+            exported_at: current_timestamp(),
+            collections: export_cols,
+            overlays,
+        };
+
+        let payload_bytes = zeroize::Zeroizing::new(serde_json::to_vec(&payload).map_err(|e| {
+            SigilError::StorageFailure(format!("Export serialization failed: {e}"))
+        })?);
+
         let encrypted_payload =
-            encrypt_xchacha20poly1305(&derived_key, &payload_bytes, b"sigil-backup-v1")?;
+            encrypt_xchacha20poly1305(&derived_key, &payload_bytes, archive_context(version)?)?;
 
         let envelope = VaultBackupEnvelope {
             format: "sigil-backup".into(),
-            version: 1,
+            version,
             salt_hex: sigil_types::encode_hex(&salt),
             kdf_params,
             encrypted_payload,
@@ -717,7 +880,7 @@ impl SigilService {
         let envelope: VaultBackupEnvelope = serde_json::from_slice(archive_bytes)
             .map_err(|e| SigilError::CorruptData(format!("Invalid backup archive format: {e}")))?;
 
-        if envelope.format != "sigil-backup" || envelope.version != 1 {
+        if envelope.format != "sigil-backup" {
             return Err(SigilError::CorruptData(
                 "Unsupported backup archive format or version".into(),
             ));
@@ -736,39 +899,61 @@ impl SigilService {
         let mut decrypted_payload = decrypt_xchacha20poly1305(
             &derived_key,
             &envelope.encrypted_payload,
-            b"sigil-backup-v1",
+            archive_context(envelope.version)?,
         )?;
 
         let payload: VaultArchivePayload = serde_json::from_slice(decrypted_payload.as_slice())
             .map_err(|e| SigilError::CorruptData(format!("Corrupt archive payload: {e}")))?;
         decrypted_payload.zeroize();
 
-        let mut imported_count = 0;
-        for col in payload.collections {
-            match self.create_collection(&col.id, &col.label).await {
-                Ok(()) | Err(SigilError::AlreadyExists(_)) => {}
-                Err(e) => return Err(e),
+        let imported_count = payload.collections.iter().map(|col| col.items.len()).sum();
+        self.transact(|collections, overlays, key| {
+            if !overlays.is_empty() {
+                return Err(SigilError::InvalidRequest(
+                    "Restore into a vault without existing overlays".into(),
+                ));
             }
-            for mut item in col.items {
-                self.set_item(
-                    &col.id,
-                    &item.id,
-                    &item.label,
-                    std::mem::take(&mut item.attributes),
-                    &item.secret,
-                    &item.content_type,
-                    true,
-                )
-                .await?;
-                imported_count += 1;
+            let master = key.to_master_key();
+            for col in payload.collections {
+                let dest = collections
+                    .entry(col.id.clone())
+                    .or_insert_with(|| CollectionRecord {
+                        id: col.id,
+                        label: col.label,
+                        items: HashMap::new(),
+                        created_at: col.created_at,
+                        modified_at: col.modified_at,
+                    });
+                for mut item in col.items {
+                    let item_key = derive_item_key(&master, &item.id);
+                    let encrypted_secret = encrypt_xchacha20poly1305(&item_key, &item.secret, b"")?;
+                    dest.items.insert(
+                        item.id.clone(),
+                        ItemRecord {
+                            id: std::mem::take(&mut item.id),
+                            label: std::mem::take(&mut item.label),
+                            attributes: std::mem::take(&mut item.attributes),
+                            encrypted_secret,
+                            content_type: std::mem::take(&mut item.content_type),
+                            created_at: item.created_at,
+                            modified_at: item.modified_at,
+                        },
+                    );
+                }
             }
-        }
-
+            *overlays = payload.overlays;
+            overlay::rewrap(overlays, &derived_key, &master)?;
+            overlay::swap_enabled(collections, overlays)
+        })
+        .await?;
         Ok(imported_count)
     }
 }
 
-fn build_stored_vault_data(collections: &HashMap<String, CollectionRecord>) -> StoredVaultData {
+fn build_stored_vault_data(
+    collections: &HashMap<String, CollectionRecord>,
+    overlays: OverlayMap,
+) -> StoredVaultData {
     let mut collections_data = Vec::with_capacity(collections.len());
     for col in collections.values() {
         let mut items_data = Vec::with_capacity(col.items.len());
@@ -792,8 +977,13 @@ fn build_stored_vault_data(collections: &HashMap<String, CollectionRecord>) -> S
         });
     }
     StoredVaultData {
-        version: crate::store::CURRENT_VAULT_VERSION,
+        version: if overlays.is_empty() {
+            crate::store::CURRENT_VAULT_VERSION
+        } else {
+            crate::store::model::OVERLAY_PAYLOAD_VERSION
+        },
         collections: collections_data,
+        overlays,
     }
 }
 
@@ -827,6 +1017,8 @@ struct DecryptedExportCollection {
 struct VaultArchivePayload {
     exported_at: u64,
     collections: Vec<DecryptedExportCollection>,
+    #[serde(default, skip_serializing_if = "OverlayMap::is_empty")]
+    overlays: OverlayMap,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -836,4 +1028,166 @@ struct VaultBackupEnvelope {
     salt_hex: String,
     kdf_params: crate::crypto::KdfParams,
     encrypted_payload: Vec<u8>,
+}
+
+fn archive_context(version: u32) -> Result<&'static [u8]> {
+    match version {
+        1 => Ok(b"sigil-backup-v1"),
+        2 => Ok(b"sigil-backup-v2"),
+        _ => Err(SigilError::CorruptData(
+            "Unsupported archive version".into(),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+
+    struct Fixture(std::path::PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!("sigil-write-{}", rand::random::<u64>())))
+        }
+        fn store(&self) -> FileVaultStore {
+            FileVaultStore::new(self.0.clone())
+        }
+        fn service(&self) -> SigilService {
+            SigilService::new(self.store())
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_request_does_not_orphan_a_disk_write() {
+        let tmp = Fixture::new();
+        let service = tmp.service();
+        let key = MasterKey::generate();
+        service
+            .unlock_with_master_key(MasterKey::new(*key.as_bytes()))
+            .await
+            .unwrap();
+        let disk_lock = tmp.store().acquire_exclusive_lock().unwrap();
+        // First poll submits the save, which cannot finish before we drop the flock.
+        {
+            let request = service.create_collection("first", "First");
+            tokio::pin!(request);
+            tokio::select! {
+                biased;
+                _ = &mut request => panic!("write finished while the vault file was locked"),
+                _ = std::future::ready(()) => {}
+            }
+        }
+        assert!(service.write_lock.try_lock().is_err());
+        drop(disk_lock);
+        service.create_collection("second", "Second").await.unwrap();
+        service.lock().await.unwrap();
+        service.unlock_with_master_key(key).await.unwrap();
+        assert!(service.get_collection("first").await.is_ok());
+        assert!(service.get_collection("second").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn lock_supersedes_an_unlock_waiting_for_the_writer() {
+        let tmp = Fixture::new();
+        let service = tmp.service();
+        let writer = service.write_lock.lock().await;
+        let unlock = service.unlock_with_master_key(MasterKey::generate());
+        tokio::pin!(unlock);
+        tokio::select! {
+            biased;
+            _ = &mut unlock => panic!("unexpected unlock"),
+            _ = std::future::ready(()) => {}
+        }
+        service.lock().await.unwrap();
+        drop(writer);
+        assert!(matches!(unlock.await, Err(SigilError::Cancelled)));
+        assert!(service.is_locked().await);
+    }
+
+    #[tokio::test]
+    async fn stale_service_cannot_overwrite_a_newer_commit() {
+        let tmp = Fixture::new();
+        let a = tmp.service();
+        let b = tmp.service();
+        let key = MasterKey::generate();
+        a.unlock_with_master_key(MasterKey::new(*key.as_bytes()))
+            .await
+            .unwrap();
+        a.create_collection("baseline", "Baseline").await.unwrap();
+        b.unlock_with_master_key(MasterKey::new(*key.as_bytes()))
+            .await
+            .unwrap();
+        a.create_collection("newer", "Newer").await.unwrap();
+        assert!(matches!(
+            b.create_collection("stale", "Stale").await,
+            Err(SigilError::StorageFailure(_))
+        ));
+        assert!(b.get_collection("stale").await.is_err());
+        b.lock().await.unwrap();
+        b.unlock_with_master_key(key).await.unwrap();
+        assert!(b.get_collection("newer").await.is_ok());
+        assert!(b.get_collection("stale").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn concurrent_replacements_share_one_item_and_stale_updates_fail() {
+        let tmp = Fixture::new();
+        let service = tmp.service();
+        service
+            .unlock_with_master_key(MasterKey::generate())
+            .await
+            .unwrap();
+        let attrs = HashMap::from([("name".into(), "demo".into())]);
+        let (one, two) = tokio::join!(
+            service.create_item("login", "one", attrs.clone(), b"a", "text/plain", true),
+            service.create_item(
+                "login",
+                "two",
+                attrs,
+                b"b",
+                "application/octet-stream",
+                true
+            )
+        );
+        let (id, first) = one.unwrap();
+        let (other, second) = two.unwrap();
+        assert_eq!(id, other);
+        assert_ne!(first, second);
+        assert_eq!(
+            service.get_collection("login").await.unwrap().items.len(),
+            1
+        );
+        service
+            .update_item_label("login", &id, "updated")
+            .await
+            .unwrap();
+        service
+            .update_item_secret("login", &id, b"c", "text/plain")
+            .await
+            .unwrap();
+        assert_eq!(
+            service.get_item_metadata("login", &id).await.unwrap().label,
+            "updated"
+        );
+        service.delete_item("login", &id).await.unwrap();
+        assert!(matches!(
+            service
+                .update_item_secret("login", &id, b"d", "text/plain")
+                .await,
+            Err(SigilError::NotFound(_))
+        ));
+        assert!(service
+            .get_collection("login")
+            .await
+            .unwrap()
+            .items
+            .is_empty());
+    }
 }

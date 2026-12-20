@@ -6,7 +6,7 @@ use sigil_crypto::{
 };
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
@@ -16,6 +16,15 @@ pub const VAULT_META_FILENAME: &str = "vault.meta";
 pub const VAULT_DATA_FILENAME: &str = "vault.data";
 pub const VAULT_SLOTS_DIRNAME: &str = "vault.slots";
 pub const VAULT_LOCK_FILENAME: &str = ".vault.lock";
+
+/// Version of the atomic-replace data file, observed under the vault flock.
+/// A separate CLI process must never silently overwrite a newer daemon commit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DataVersion {
+    device: u64,
+    inode: u64,
+    changed: (i64, i64),
+}
 
 /// An RAII guard representing an exclusive POSIX `flock(LOCK_EX)` on the vault.
 pub struct VaultLockGuard {
@@ -350,6 +359,50 @@ impl FileVaultStore {
         let normalized = sigil_crypto::normalize_recovery_key(recovery_key)
             .map_err(|e| SigilError::AuthenticationRequired(e.to_string()))?;
         self.unseal_slot_with_password(1, &normalized)
+    }
+
+    fn data_version(&self) -> Result<Option<DataVersion>> {
+        match fs::symlink_metadata(self.data_path()) {
+            Ok(meta) if meta.is_file() => Ok(Some(DataVersion {
+                device: meta.dev(),
+                inode: meta.ino(),
+                changed: (meta.ctime(), meta.ctime_nsec()),
+            })),
+            Ok(_) => Err(SigilError::AccessDenied(
+                "Vault data must be a regular file".into(),
+            )),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub(crate) fn load_versioned(
+        &self,
+        key: &MasterKey,
+    ) -> Result<Option<(StoredVaultData, DataVersion)>> {
+        let _guard = self.acquire_exclusive_lock()?;
+        match self.data_version()? {
+            Some(v) => Ok(Some((self.load(key)?, v))),
+            None if !self.meta_path().try_exists()? => Ok(None),
+            None => Err(SigilError::CorruptData("Vault data missing".into())),
+        }
+    }
+
+    pub(crate) fn save_if_current(
+        &self,
+        key: &MasterKey,
+        data: &StoredVaultData,
+        expected: Option<DataVersion>,
+    ) -> Result<DataVersion> {
+        let _guard = self.acquire_exclusive_lock()?;
+        if self.data_version()? != expected {
+            return Err(SigilError::StorageFailure(
+                "Vault changed in another process. Lock and unlock before retrying.".into(),
+            ));
+        }
+        self.save_internal(key, data)?;
+        self.data_version()?
+            .ok_or_else(|| SigilError::StorageFailure("Vault disappeared after commit".into()))
     }
 
     /// Loads and decrypts the vault data using `volume_key`.

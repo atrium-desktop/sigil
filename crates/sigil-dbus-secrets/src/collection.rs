@@ -1,12 +1,11 @@
 use crate::item::{Item, SecretStruct};
 use crate::session::Session;
-use rand::RngCore;
 use sigil_vault::SigilService;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use zbus::interface;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, Value};
+use zbus::{interface, object_server::SignalEmitter};
 
 #[derive(Clone)]
 pub struct Collection {
@@ -17,6 +16,22 @@ pub struct Collection {
 
 #[interface(name = "org.freedesktop.Secret.Collection")]
 impl Collection {
+    #[zbus(signal)]
+    pub(crate) async fn item_created(
+        emitter: &SignalEmitter<'_>,
+        item: &OwnedObjectPath,
+    ) -> zbus::Result<()>;
+    #[zbus(signal)]
+    pub(crate) async fn item_changed(
+        emitter: &SignalEmitter<'_>,
+        item: &OwnedObjectPath,
+    ) -> zbus::Result<()>;
+    #[zbus(signal)]
+    pub(crate) async fn item_deleted(
+        emitter: &SignalEmitter<'_>,
+        item: &OwnedObjectPath,
+    ) -> zbus::Result<()>;
+
     async fn delete(
         &self,
         #[zbus(connection)] conn: &zbus::Connection,
@@ -127,43 +142,15 @@ impl Collection {
             .decrypt(&secret.parameters, &secret.value)
             .map_err(|e| crate::error::SecretServiceError::Failed(e.to_string()))?;
 
-        // Per the Secret Service spec, when `replace` is set the service must
-        // replace an item that already has the same attribute values instead of
-        // creating a duplicate. Reuse the first exact match and drop any other
-        // duplicates that a previous buggy implementation may have left behind.
-        let mut existing_id: Option<String> = None;
-        if replace {
-            if let Ok(matches) = self.service.search_items(Some(&self.id), &attributes).await {
-                for (col_id, item_id) in matches {
-                    if col_id != self.id {
-                        continue;
-                    }
-                    let Ok(record) = self.service.get_item(&col_id, &item_id).await else {
-                        continue;
-                    };
-                    if record.attributes != attributes {
-                        continue;
-                    }
-                    if existing_id.is_none() {
-                        existing_id = Some(item_id);
-                    } else {
-                        let _ = self.service.delete_item(&col_id, &item_id).await;
-                    }
-                }
-            }
-        }
-
-        let item_id = existing_id.unwrap_or_else(|| format!("i_{}", rand::thread_rng().next_u64()));
-
-        self.service
-            .set_item(
+        let (item_id, changed) = self
+            .service
+            .create_item(
                 &self.id,
-                &item_id,
                 &label,
                 attributes,
                 plain_bytes.as_slice(),
                 &secret.content_type,
-                true,
+                replace,
             )
             .await?;
 
@@ -182,6 +169,17 @@ impl Collection {
 
         let _ = conn.object_server().at(&item_path, item_obj).await;
 
+        notify_item(
+            conn,
+            &self.id,
+            &item_path,
+            if changed {
+                Mutation::Changed
+            } else {
+                Mutation::Created
+            },
+        )
+        .await;
         let prompt_path = OwnedObjectPath::from(ObjectPath::from_static_str_unchecked("/"));
         Ok((item_path, prompt_path))
     }
@@ -248,5 +246,33 @@ impl Collection {
             .await
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
         Ok(col.modified_at)
+    }
+}
+
+pub(crate) enum Mutation {
+    Created,
+    Changed,
+    Deleted,
+}
+
+/// Delivery is best effort. A failed notification must not turn a committed
+/// write into an error which a client might retry.
+pub(crate) async fn notify_item(
+    conn: &zbus::Connection,
+    id: &str,
+    path: &OwnedObjectPath,
+    mutation: Mutation,
+) {
+    let Ok(emitter) = SignalEmitter::new(conn, format!("/org/freedesktop/secrets/collection/{id}"))
+    else {
+        return;
+    };
+    let result = match mutation {
+        Mutation::Created => Collection::item_created(&emitter, path).await,
+        Mutation::Changed => Collection::item_changed(&emitter, path).await,
+        Mutation::Deleted => Collection::item_deleted(&emitter, path).await,
+    };
+    if let Err(error) = result {
+        tracing::debug!(%error, "Could not send collection notification");
     }
 }

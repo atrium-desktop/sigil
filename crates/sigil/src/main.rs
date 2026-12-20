@@ -19,7 +19,7 @@ mod doctor;
 mod import;
 mod logind;
 mod observe;
-mod profile;
+mod overlay;
 mod terminal;
 
 use cli::Cli;
@@ -39,9 +39,17 @@ fn apply_process_hardening() {
         if libc::setrlimit(libc::RLIMIT_CORE, &rlim) != 0 {
             warn!("Failed to set RLIMIT_CORE to 0");
         }
-        // Opportunistically lock process memory pages to prevent swapping secrets to disk
-        if libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) != 0 {
-            tracing::debug!("mlockall failed (likely unprivileged memory limit); continuing with standard protection");
+        // With a finite quota, MCL_FUTURE can make later allocations abort
+        // the process. Reserve the quota for the dedicated LockedKeyBox page.
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        if libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) == 0
+            && limit.rlim_cur == libc::RLIM_INFINITY
+            && libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) != 0
+        {
+            warn!("Process memory pinning unavailable. Master-key pinning remains mandatory.");
         }
     }
 }
@@ -70,12 +78,9 @@ async fn run(mut cli: Cli) -> Result<ExitCode, Box<dyn Error>> {
     // must not create `data_dir` (e.g. `sigil doctor` checks whether it exists),
     // and must not trigger Argon2id / auto-provisioning from `SIGIL_PASSWORD`.
     match cli.command {
-        Some(cli::Commands::Profile { .. }) => {
-            if let Some(cli::Commands::Profile { action }) = cli.command.take() {
-                if let Err(e) = profile::run_profile_command(action).await {
-                    eprintln!("Error: {e}");
-                    return Ok(ExitCode::FAILURE);
-                }
+        Some(cli::Commands::Overlay { .. }) => {
+            if let Some(cli::Commands::Overlay { action }) = cli.command.take() {
+                overlay::run(action).await?;
                 return Ok(ExitCode::SUCCESS);
             }
         }
@@ -544,7 +549,7 @@ async fn run(mut cli: Cli) -> Result<ExitCode, Box<dyn Error>> {
                 );
                 return Ok(ExitCode::SUCCESS);
             }
-            cli::Commands::Profile { .. } => unreachable!("dispatched before vault initialization"),
+            cli::Commands::Overlay { .. } => unreachable!("dispatched before vault initialization"),
         }
     }
     drop(vault_pwd_for_backup);
@@ -601,9 +606,11 @@ async fn run(mut cli: Cli) -> Result<ExitCode, Box<dyn Error>> {
         service: service.clone(),
         sessions: sessions.clone(),
     };
+    let overlays = overlay::manager::Manager::new(service.clone(), sessions.clone());
     let conn = connection::Builder::session()?
         .name("org.freedesktop.secrets")?
         .serve_at("/org/freedesktop/secrets", secret_service)?
+        .serve_at(overlay::PATH, overlays.clone())?
         .serve_at(
             "/org/freedesktop/secrets/collection/login",
             default_login_col.clone(),
@@ -615,6 +622,7 @@ async fn run(mut cli: Cli) -> Result<ExitCode, Box<dyn Error>> {
         .build()
         .await?;
 
+    overlays.watch_disconnects(&conn).await?;
     // Register any additional persisted collections and items so they are
     // immediately addressable on D-Bus after daemon restarts.
     sync_dbus_objects(&conn, &service, &sessions).await;

@@ -78,3 +78,50 @@ fn status_reports_stopped_when_no_daemon_listens() {
     assert!(out.status.success(), "{out:?}");
     assert!(stdout(&out).contains("STOPPED"), "{}", stdout(&out));
 }
+
+#[test]
+fn finite_memlock_budget_does_not_abort_vault_initialization() {
+    use std::os::unix::process::CommandExt;
+    let _t = begin("e2e::cli::finite_memlock_budget_does_not_abort_vault_initialization");
+    let dir = sigil_test_support::TestDir::new("e2e-memlock");
+    for mb in [160, 192, 0] {
+        let mut cmd = std::process::Command::new(sigil_test_support::workspace::binary("sigil"));
+        cmd.env_clear()
+            .env("HOME", dir.path())
+            .env("SIGIL_PASSWORD", TEST_PASSWORD)
+            .arg("--data-dir")
+            .arg(dir.subdir("vault"))
+            .arg("--socket-path")
+            .arg(dir.path().join("unused.sock"))
+            .args(["export-vault", "--output"])
+            .arg(dir.path().join(format!("archive-{mb}")));
+        // SAFETY: only async-signal-safe resource-limit operations in the child.
+        unsafe {
+            cmd.pre_exec(move || {
+                let mut limit = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                limit.rlim_cur = limit.rlim_cur.min(mb * 1024 * 1024);
+                if libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let output =
+            sigil_test_support::process::output_with_timeout(&mut cmd, Duration::from_secs(20));
+        if mb == 0 {
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("RLIMIT_MEMLOCK"),
+                "{output:?}"
+            );
+        } else {
+            assert!(output.status.success(), "{output:?}");
+        }
+    }
+}

@@ -5,13 +5,17 @@
 Secret Service specification and XDG Desktop Portal Secret backend for modern Linux desktops (Atrium, Tessera, Hyprland, Sway, River).
 
 It provides a transparent, zero-touch credential lifecycle matching macOS Keychain quality:
-- **Zero-Touch Provisioning**: Initialized automatically on first user login via PAM — no manual setup required (with optional `sigil` CLI subcommands for diagnostics, recovery, backups, and credential profiles).
+- **Zero-Touch Provisioning**: Initialized automatically on first user login via PAM — no manual setup required (with optional `sigil` CLI subcommands for diagnostics, recovery, backups, and credential overlays).
 - **Envelope Multi-Slot Storage**: 256-bit CSPRNG `VolumeKey` protects bulk data; user passwords wrap the key in independent slots (`vault.slots/`).
 - **Race-Free Socket Activation**: Managed via `sigil.socket` on `%t/sigil/native.sock`. Eliminates cold-boot timing races.
 - **Away-from-Desk Memory Zeroization**: Monitored via systemd-logind (`Session.Lock`, `Session.LockedHint`, `PrepareForSleep`) to instantly wipe keys in RAM using `zeroize::Zeroize`.
 - **Self-Healing Password Synchronization**: Catches `passwd` changes via `pam_sm_chauthtok` to atomically re-encrypt Slot 0. Administrator resets automatically trigger self-healing recovery prompts on next access.
 
 ---
+
+## Credential overlays
+
+Use [`sigil overlay`](docs/reference/cli.md#sigil-overlay) to keep independent account states for selected Secret Service items. Enabling an overlay persists until you disable or delete it. The original values stay in the encrypted vault. Account refreshes update a separate working copy.
 
 ## Architecture Overview
 

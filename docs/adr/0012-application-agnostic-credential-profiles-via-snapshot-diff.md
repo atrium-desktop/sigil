@@ -1,16 +1,16 @@
 ---
 id: ADR-0012
 title: "Application-Agnostic Credential Profiles via Snapshot Diff Encapsulation"
-status: accepted
+status: superseded
 date: 2026-12-08
 scope: sigil, sigil-dbus-secrets
-superseded_by: null
+superseded_by: ADR-0013
 negative_knowledge: true
 ---
 
 # 0012. Application-Agnostic Credential Profiles via Snapshot Diff Encapsulation
 
-- Status: Accepted
+- Status: Superseded by [ADR-0013](0013-persistent-credential-overlays.md) for account management. D-Bus registration requirements remain in effect.
 - Date: 2026-12-08
 - Deciders: Sigil Maintainers
 - Related: [ADR-0002](0002-industrial-grade-zero-friction-desktop-lifecycle-and-envelope-vault.md), [ADR-0006](0006-clean-break-concentric-crate-topology-and-tcb-hardening.md), [ADR-0010](0010-workspace-root-test-framework-and-hermetic-test-invariants.md), [ADR-0011](0011-locked-search-index-dh-padding-and-user-service-display-discovery.md)

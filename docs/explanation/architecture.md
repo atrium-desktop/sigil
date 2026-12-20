@@ -56,7 +56,7 @@ sigil/
 │   ├── sigil-ipc-server/     # Layer 3: Native IPC Unix domain socket listener, systemd activation, & PrompterCoordinator
 │   ├── sigil-dbus-secrets/   # Layer 3: D-Bus org.freedesktop.secrets protocol adapter (encapsulates DH/AES-CBC session crypto)
 │   ├── sigil-client/         # Layer 3: Rust client SDK with dual async/sync APIs
-│   ├── sigil/                # Layer 4: Host daemon assembly, process hardening, logind listener, CLI & profile manager
+│   ├── sigil/                # Layer 4: Host daemon assembly, process hardening, logind listener, CLI & overlay controls
 │   ├── sigil-prompter/       # Layer 4: Optics GUI unlock dialog (pure sync, zero Tokio dependency)
 │   ├── sigil-pam/            # Layer 4: Hardened PAM authentication module pam_sigil.so (pure sync, zero crypto, zero Tokio)
 │   └── sigil-test-support/   # Dev-only: Hermetic test harness utilities (never a production dependency)

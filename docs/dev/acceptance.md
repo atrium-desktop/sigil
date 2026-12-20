@@ -109,4 +109,4 @@ It answers: **Can an authentic user install, launch, configure, and operate `sig
 - [ ] PAM module transmits passwords over Unix socket with zero files on disk.
 - [ ] Native IPC rejects connections from unauthorized UIDs and unverified portal binaries.
 - [ ] No unencrypted `vault.key` is silently created on cold boot.
-- [ ] D-Bus `org.freedesktop.secrets` interface works seamlessly with `secret-tool`, Chrome, and `sigil profile`.
+- [ ] D-Bus `org.freedesktop.secrets` interface works seamlessly with `secret-tool`, Chrome, and `sigil overlay`.

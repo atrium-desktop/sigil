@@ -93,4 +93,36 @@ async fn create_item_with_replace_keeps_a_single_item() {
         1,
         "CreateItem with replace=true must not create duplicate items"
     );
+
+    // replace=false allows equal attributes. A later ambiguous replacement
+    // must not discard either caller's item.
+    for replace in [false, true] {
+        let payload = SecretStruct {
+            session: session_path.clone(),
+            parameters: vec![],
+            value: b"another".to_vec(),
+            content_type: "text/plain".into(),
+        };
+        let result = conn
+            .call_method(
+                Some(name.as_str()),
+                path,
+                Some("org.freedesktop.Secret.Collection"),
+                "CreateItem",
+                &(properties.clone(), payload, replace),
+            )
+            .await;
+        if replace {
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("Multiple items match"));
+        } else {
+            result.unwrap();
+        }
+        assert_eq!(
+            service.get_collection("login").await.unwrap().items.len(),
+            2
+        );
+    }
 }

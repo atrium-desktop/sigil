@@ -1,3 +1,4 @@
+use crate::collection::{notify_item, Mutation};
 use crate::session::Session;
 use sigil_vault::SigilService;
 use std::collections::HashMap;
@@ -28,6 +29,17 @@ pub struct Item {
     pub sessions: Arc<RwLock<HashMap<OwnedObjectPath, Arc<Session>>>>,
 }
 
+impl Item {
+    async fn notify_change(&self, conn: &zbus::Connection) {
+        if let Ok(path) = OwnedObjectPath::try_from(format!(
+            "/org/freedesktop/secrets/collection/{}/{}",
+            self.collection_id, self.item_id
+        )) {
+            notify_item(conn, &self.collection_id, &path, Mutation::Changed).await;
+        }
+    }
+}
+
 #[interface(name = "org.freedesktop.Secret.Item")]
 impl Item {
     async fn delete(
@@ -44,6 +56,7 @@ impl Item {
             self.collection_id, self.item_id
         )) {
             let _ = conn.object_server().remove::<Item, _>(&item_path).await;
+            notify_item(conn, &self.collection_id, &item_path, Mutation::Deleted).await;
         }
 
         Ok(ObjectPath::from_static_str_unchecked("/"))
@@ -70,14 +83,9 @@ impl Item {
             .verify_owner(header.sender().map(|s| s.as_str()))
             .map_err(crate::error::SecretServiceError::Failed)?;
 
-        let record = self
+        let (secret, content_type) = self
             .service
-            .get_item(&self.collection_id, &self.item_id)
-            .await?;
-
-        let secret = self
-            .service
-            .get_item_secret(&self.collection_id, &self.item_id)
+            .item_payload(&self.collection_id, &self.item_id)
             .await?;
 
         let (iv, enc_val) = session
@@ -88,12 +96,13 @@ impl Item {
             session: session_path,
             parameters: iv,
             value: enc_val,
-            content_type: record.content_type,
+            content_type,
         },))
     }
 
     async fn set_secret(
         &self,
+        #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
         secret: SecretStruct,
     ) -> zbus::fdo::Result<()> {
@@ -112,25 +121,17 @@ impl Item {
             .decrypt(&secret.parameters, &secret.value)
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
 
-        let current = self
-            .service
-            .get_item(&self.collection_id, &self.item_id)
-            .await
-            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
-
         self.service
-            .set_item(
+            .update_item_secret(
                 &self.collection_id,
                 &self.item_id,
-                &current.label,
-                current.attributes,
                 plain.as_slice(),
                 &secret.content_type,
-                true,
             )
             .await
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
 
+        self.notify_change(conn).await;
         Ok(())
     }
 
@@ -150,11 +151,16 @@ impl Item {
     }
 
     #[zbus(property)]
-    async fn set_label(&self, new_label: String) -> zbus::Result<()> {
+    async fn set_label(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        new_label: String,
+    ) -> zbus::Result<()> {
         self.service
             .update_item_label(&self.collection_id, &self.item_id, &new_label)
             .await
             .map_err(|e| zbus::Error::FDO(Box::new(zbus::fdo::Error::Failed(e.to_string()))))?;
+        self.notify_change(conn).await;
         Ok(())
     }
 
@@ -169,11 +175,16 @@ impl Item {
     }
 
     #[zbus(property)]
-    async fn set_attributes(&self, new_attrs: HashMap<String, String>) -> zbus::Result<()> {
+    async fn set_attributes(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        new_attrs: HashMap<String, String>,
+    ) -> zbus::Result<()> {
         self.service
             .update_item_attributes(&self.collection_id, &self.item_id, new_attrs)
             .await
             .map_err(|e| zbus::Error::FDO(Box::new(zbus::fdo::Error::Failed(e.to_string()))))?;
+        self.notify_change(conn).await;
         Ok(())
     }
 

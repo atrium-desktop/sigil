@@ -6,7 +6,7 @@ This guide details how downstream package maintainers and distribution architect
 
 ## 1. Package Artifacts & File Placements
 
-Under the modern zero-friction envelope architecture (ADR-0002), `sigil` operates as an integrated desktop infrastructure daemon whose daily credential operations are serviced transparently via standard freedesktop.org interfaces (interoperable with `secret-tool`, browsers, and portals), while shipping built-in subcommands for diagnostics, recovery, backups, and credential profiles.
+Under the modern zero-friction envelope architecture (ADR-0002), `sigil` operates as an integrated desktop infrastructure daemon whose daily credential operations are serviced transparently via standard freedesktop.org interfaces (interoperable with `secret-tool`, browsers, and portals), while shipping built-in subcommands for diagnostics, recovery, backups, and credential overlays.
 
 | Artifact | Source Location | Standard Installation Target | Mode |
 |---|---|---|:---:|

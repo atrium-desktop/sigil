@@ -73,7 +73,7 @@ unsafe impl Send for LockedKeyBox {}
 unsafe impl Sync for LockedKeyBox {}
 
 impl LockedKeyBox {
-    pub fn new(key: &MasterKey) -> Self {
+    pub fn try_new(key: &MasterKey) -> std::io::Result<Self> {
         let raw_page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         let page_size = if raw_page_size > 0 {
             raw_page_size as usize
@@ -92,17 +92,28 @@ impl LockedKeyBox {
             ) as *mut u8
         };
 
-        if ptr == libc::MAP_FAILED as *mut u8 || ptr.is_null() {
-            panic!("Failed to allocate mmap page for LockedKeyBox");
+        if ptr == libc::MAP_FAILED.cast() {
+            return Err(std::io::Error::last_os_error());
+        }
+        if ptr.is_null() {
+            unsafe {
+                libc::munmap(ptr.cast(), page_size);
+            }
+            return Err(std::io::Error::other("Invalid key page address"));
         }
 
+        // Install protections before copying key material. The guard unmaps
+        // the page on every error path.
+        let page = Self { ptr, page_size };
         unsafe {
-            let _ = libc::mlock(ptr as *const libc::c_void, page_size);
-            let _ = libc::madvise(ptr as *mut libc::c_void, page_size, libc::MADV_DONTDUMP);
+            if libc::mlock(ptr.cast(), page_size) != 0
+                || libc::madvise(ptr.cast(), page_size, libc::MADV_DONTDUMP) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
             std::ptr::copy_nonoverlapping(key.as_bytes().as_ptr(), ptr, MASTER_KEY_LEN);
         }
-
-        Self { ptr, page_size }
+        Ok(page)
     }
 
     pub fn expose_key<R>(&self, f: impl FnOnce(&[u8; MASTER_KEY_LEN]) -> R) -> R {

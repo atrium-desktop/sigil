@@ -11,7 +11,7 @@
 | **Stolen Drive / Offline Filesystem Extraction** | Vault bulk data (`vault.data`) encrypted with 256-bit `VolumeKey` via XChaCha20-Poly1305. The `VolumeKey` is sealed in `slot-0.enc` with Argon2id (64 MiB RAM, 3 iterations, 4 lanes). | Computationally intractable brute force; zero plaintext keys stored on disk. |
 | **Tampering / Bit-Flipping Attacks** | Poly1305 AEAD authentication tags on both slots and bulk ciphertext. | Any byte modification triggers hard cryptographic authentication failure. |
 | **Away-from-Desk / Cold-Boot Memory Inspection** | Logind listener: `Session.Lock`, `Session.LockedHint`, and `Manager.PrepareForSleep` immediately zeroize the `VolumeKey` and wipe in-memory secret caches. | Keys eradicated from physical RAM during screen lock or system suspend. |
-| **Process Snooping & Core Dump Theft** | Process hardening on startup: `PR_SET_DUMPABLE = 0`, `RLIMIT_CORE = 0`, and opportunistic `mlockall(MCL_CURRENT \| MCL_FUTURE)`. | Non-root processes cannot read `/proc/$PID/mem` or trigger core dumps. |
+| **Process Snooping & Core Dump Theft** | Process hardening on startup: `PR_SET_DUMPABLE = 0`, `RLIMIT_CORE = 0`, mandatory master-key page pinning and opportunistic whole-process pinning with an unlimited memory lock quota. | Non-root processes cannot read `/proc/$PID/mem` or trigger core dumps. |
 | **Multi-User / Local Cross-Tenant Snooping** | Runtime socket restricted to `/run/user/<uid>/sigil/native.sock` (`0600` on `0700` parent). Kernel `SO_PEERCRED` strictly enforced. | Cross-user IPC attempts rejected immediately by kernel credentials. |
 | **System Daemon Credential Interception** | `pam_sigil.so` enforces a strict system account boundary (`UID < 1000` and `UID == 65534` bypassed). | System background processes generate zero credential transit. |
 | **Secret Exfiltration Over Session D-Bus Wire** | Supports Diffie-Hellman session key exchange (`dh-ietf1024-sha256-aes128-cbc-pkcs7`) in addition to the spec-required `plain` session mode. | Clients using DH sessions transmit secrets encrypted on the session bus. |
@@ -48,15 +48,18 @@
 
 ## 3. Memory Safety & Lifetime Guarantees
 
-All sensitive memory containers (`MasterKey`, `LockedKeyBox`, `SecretBytes`, `SecretString`, and `Zeroizing` password buffers) implement `zeroize::Zeroize` and `zeroize::ZeroizeOnDrop`; on lock, cached `ItemRecord` ciphertexts are also explicitly zeroized and cleared.
+Secret buffers use zeroizing containers. `LockedKeyBox` clears its dedicated page before unmapping. Lock revokes the active key, invalidates pending capture reviews and clears the effective item payloads while retaining searchable metadata.
 
 1. **Deterministic Eviction**: Memory buffers holding plaintext authentication tokens in `pam_sigil` and `sigil` are wiped immediately after the cryptographic operation completes.
-2. **Anti-Paging (`mlockall`)**: The daemon attempts to lock all mapped memory pages into physical RAM using `libc::mlockall(MCL_CURRENT | MCL_FUTURE)` to prevent sensitive secrets from being swapped to disk.
+2. **Anti-Paging (`mlockall`)**: The daemon requires `mlock` and `MADV_DONTDUMP` on the resident master-key page before publishing an unlocked vault. Whole-process `mlockall(MCL_CURRENT | MCL_FUTURE)` is attempted only with unlimited `RLIMIT_MEMLOCK`. A finite limit can otherwise make ordinary allocations abort the process. Transient buffers outside the key page may be pageable.
 3. **Redacted Debug Formatting**: `SecretBytes` and `MasterKey` redact their raw byte contents in standard `Debug` and `Display` implementations.
 
 ---
 
 ## 4. Trust Boundaries & Non-Claims
+
+Overlay administration trusts processes of the same UID on the session bus. Individual reviews are bound to the initiating D-Bus peer and vault session. This does not isolate mutually untrusted processes running under a single account. A lock supersedes an in-flight unlock. A mutation already submitted for storage may commit after a caller disconnects or the vault locks. Its working values remain unavailable while locked.
+
 
 1. **Root / Kernel Compromise**: An attacker with root capabilities or kernel exploit access can inspect arbitrary user-space process memory while the vault is actively unlocked.
 2. **Compromised Wayland Compositor / Display Manager**: An attacker controlling the Wayland compositor process can inspect graphical input events before they reach PAM or the prompt agent.

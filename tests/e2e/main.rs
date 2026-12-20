@@ -12,5 +12,5 @@
 mod cli;
 mod idle_wait;
 mod live;
-mod profile;
+mod overlay;
 mod secret_service;

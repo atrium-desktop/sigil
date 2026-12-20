@@ -145,79 +145,46 @@ pub enum Commands {
         )]
         archive_password: Option<String>,
     },
-    /// Record and switch application-agnostic credential profiles via snapshot diff
-    Profile {
+    /// Manage persistent, independent credential overlays
+    Overlay {
         #[command(subcommand)]
-        action: ProfileAction,
+        action: OverlayAction,
     },
 }
 
 #[derive(Subcommand, Debug, Clone)]
-pub enum ProfileAction {
-    /// Record credential additions/modifications and encapsulate them as a named profile
-    Record {
-        /// Name for the recorded profile
-        #[arg(value_name = "NAME")]
+pub enum OverlayAction {
+    /// Review changes, create an immutable overlay and enable it
+    Capture {
         name: String,
-
-        /// Target Secret Service collection to watch
-        #[arg(short = 'c', long = "collection", default_value = "login")]
+        /// Secret Service collection ID
+        #[arg(short = 'c', long, default_value = "login")]
         collection: String,
-
-        /// Also encapsulate the pre-change credential(s) under this profile name
-        #[arg(long = "save-previous", value_name = "NAME")]
+        /// Also keep a disabled snapshot of the original targets
+        #[arg(long, value_name = "NAME")]
         save_previous: Option<String>,
-
-        /// Restore the target collection to its pre-recording state after saving
-        #[arg(long = "restore")]
+        /// Restore Origin and leave the new overlay disabled
+        #[arg(long)]
         restore: bool,
-
-        /// Allow overwriting an existing profile of the same name
-        #[arg(long = "force")]
-        force: bool,
-
-        /// Non-interactive mode: automatically encapsulate all detected changes
-        #[arg(short = 'y', long = "yes")]
+        /// Confirm all eligible changes without a selection prompt
+        #[arg(short, long)]
         yes: bool,
-
-        /// Optional command to run while recording (diff is computed when it exits)
+        /// Run a command instead of waiting for Enter
         #[arg(last = true, value_name = "CMD")]
         command: Vec<String>,
     },
-    /// Apply a saved profile to the live Secret Service collection
-    Use {
-        /// Name of the profile to activate
-        #[arg(value_name = "NAME")]
-        name: String,
-
-        /// Do not sync back refreshed live credentials to the previously active profile
-        #[arg(long = "no-sync")]
-        no_sync: bool,
-
-        /// Preview sync-back and overwrite actions without modifying the vault
-        #[arg(long = "dry-run")]
-        dry_run: bool,
-
-        /// Overwrite live credentials even if they are not tracked by any saved profile
-        #[arg(long = "force")]
-        force: bool,
-    },
-    /// List all saved credential profiles and their live active state
+    /// Enable until explicitly disabled or deleted
+    Enable { name: String },
+    /// Reveal Origin, retaining the overlay's independent working state
+    Disable { name: String },
+    /// List overlays and their explicit activation states
     #[command(visible_alias = "ls")]
     List,
-    /// Inspect non-secret metadata and fingerprints of a saved profile
-    Show {
-        /// Name of the profile to inspect
-        #[arg(value_name = "NAME")]
-        name: String,
-    },
-    /// Delete a saved profile without modifying live target credentials
+    /// Show the original target metadata without credential values
+    Show { name: String },
+    /// Disable and permanently remove an overlay
     #[command(visible_alias = "rm")]
-    Delete {
-        /// Name of the profile to delete
-        #[arg(value_name = "NAME")]
-        name: String,
-    },
+    Delete { name: String },
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -447,99 +414,25 @@ mod tests {
     }
 
     #[test]
-    fn test_cli_profile_subcommands() {
-        let rec = Cli::try_parse_from([
+    fn overlay_commands_are_explicit_and_immutable() {
+        for action in ["enable", "disable", "show", "delete"] {
+            assert!(Cli::try_parse_from(["sigil", "overlay", action, "demo"]).is_ok());
+        }
+        assert!(Cli::try_parse_from([
             "sigil",
-            "profile",
-            "record",
-            "agy-personal",
-            "--collection",
-            "login",
-            "--save-previous",
-            "agy-work",
+            "overlay",
+            "capture",
+            "demo",
             "--restore",
-            "--force",
             "-y",
             "--",
-            "agy",
-            "--version",
+            "true"
         ])
-        .unwrap();
-        match rec.command {
-            Some(Commands::Profile {
-                action:
-                    ProfileAction::Record {
-                        name,
-                        collection,
-                        save_previous,
-                        restore,
-                        force,
-                        yes,
-                        command,
-                    },
-            }) => {
-                assert_eq!(name, "agy-personal");
-                assert_eq!(collection, "login");
-                assert_eq!(save_previous.as_deref(), Some("agy-work"));
-                assert!(restore);
-                assert!(force);
-                assert!(yes);
-                assert_eq!(command, vec!["agy", "--version"]);
-            }
-            _ => panic!("Expected Profile::Record"),
+        .is_ok());
+        for action in ["use", "record"] {
+            assert!(Cli::try_parse_from(["sigil", "overlay", action, "demo"]).is_err());
         }
-
-        let use_cmd = Cli::try_parse_from([
-            "sigil",
-            "profile",
-            "use",
-            "agy-work",
-            "--no-sync",
-            "--dry-run",
-            "--force",
-        ])
-        .unwrap();
-        match use_cmd.command {
-            Some(Commands::Profile {
-                action:
-                    ProfileAction::Use {
-                        name,
-                        no_sync,
-                        dry_run,
-                        force,
-                    },
-            }) => {
-                assert_eq!(name, "agy-work");
-                assert!(no_sync);
-                assert!(dry_run);
-                assert!(force);
-            }
-            _ => panic!("Expected Profile::Use"),
-        }
-
-        assert!(matches!(
-            Cli::try_parse_from(["sigil", "profile", "ls"])
-                .unwrap()
-                .command,
-            Some(Commands::Profile {
-                action: ProfileAction::List
-            })
-        ));
-        assert!(matches!(
-            Cli::try_parse_from(["sigil", "profile", "show", "agy-work"])
-                .unwrap()
-                .command,
-            Some(Commands::Profile {
-                action: ProfileAction::Show { name }
-            }) if name == "agy-work"
-        ));
-        assert!(matches!(
-            Cli::try_parse_from(["sigil", "profile", "rm", "agy-work"])
-                .unwrap()
-                .command,
-            Some(Commands::Profile {
-                action: ProfileAction::Delete { name }
-            }) if name == "agy-work"
-        ));
+        assert!(Cli::try_parse_from(["sigil", "profile", "list"]).is_err());
+        assert!(Cli::try_parse_from(["sigil", "overlay", "capture", "demo", "--force"]).is_err());
     }
 }

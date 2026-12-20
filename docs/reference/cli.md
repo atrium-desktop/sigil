@@ -140,33 +140,35 @@ sigil --password-file /path/to/vault.pass import-vault \
     --input ~/vault-backup.enc --archive-password "$BACKUP_PWD"
 ```
 
-#### `sigil profile`
-Application-agnostic credential profile manager built on snapshot-diff encapsulation over DH-encrypted `org.freedesktop.secrets` D-Bus (see [ADR-0012](../adr/0012-application-agnostic-credential-profiles-via-snapshot-diff.md)):
+#### `sigil overlay`
+
+An overlay holds an immutable snapshot of selected Secret Service items. Origin is the underlying collection, normally `login`. No default overlay is created. A successful capture enables the new overlay immediately unless you specify `--restore`.
+
 ```bash
-# Record credential additions/modifications and encapsulate them as a named profile
-# Options: -c/--collection <COL>, --save-previous <NAME>, --restore, --force, -y/--yes
-sigil profile record agy-personal
-
-# Record while also saving the pre-change credential as a profile and restoring it afterwards
-sigil profile record agy-personal --save-previous agy-work --restore
-
-# Record around a wrapped command (non-interactive)
-sigil profile record agy-personal -y -- agy
-
-# Switch active credential (automatically syncs back refreshed live tokens first)
-# Options: --no-sync, --dry-run, --force
-sigil profile use agy-work
-sigil profile use agy-work --dry-run
-
-# List profiles and live active state (alias: ls)
-sigil profile list
-
-# Inspect non-secret metadata and SHA-256 fingerprints
-sigil profile show agy-work
-
-# Delete a saved profile without modifying live credentials (alias: rm)
-sigil profile delete agy-personal
+sigil overlay capture personal
+sigil overlay list
+sigil overlay show personal
+sigil overlay disable personal
+sigil overlay enable personal
+sigil overlay delete personal
 ```
+
+Start capture before signing in. The timer and event counts show collection activity. Press **Enter** to review the changes. Multiple writes can affect one item. A fresh encrypted write of the same value can also appear as a modification. The CLI never receives secret bytes. Review labels and attributes before selecting anything, as other applications may write to the same collection.
+
+- Use **↑/↓** and **Space** to select items, **Enter** to confirm, or **Esc** to cancel. Piped input accepts comma-separated indices or `all`. A single item uses a yes/no prompt.
+- `-c ID` selects a collection by ID. `--save-previous NAME` also creates a disabled snapshot of the selected baseline entries. `--restore` leaves Origin visible.
+- `-y` confirms all eligible changes. Manual capture still ends with Enter. `-- COMMAND [ARGS...]` ends capture when the command exits successfully. Cancellation or a failed command discards the review and leaves application writes in place.
+- Disable any overlay covering the same account **before** starting another login. Writes to covered targets update that overlay's working copy. Such targets and ambiguous attribute groups are excluded from capture.
+- Targets match on collection ID and the complete attribute map. A new key outside the selected set belongs to Origin. Disable the overlay before changing a covered key's attributes. An absent target is distinct from an empty value.
+- `enable` and `disable` are idempotent. Disjoint overlays may be enabled together. Conflicts fail without evicting other overlays. `delete` reveals Origin and discards both the snapshot and the working copy. No overwrite flag exists.
+
+Enabled overlays resume with their latest working values after unlock, including after daemon or system restart. Management commands require an unlocked vault. Restart applications that cache credentials when switching. An overlay cannot renew an expired remote login or isolate files, browser cookies or process memory.
+
+Upgrade the daemon and CLI together. Stop older writers before upgrading. Vaults containing overlays use encrypted payload v3. Earlier readers require the v2 `collections` field and cannot open that payload. Vaults without overlays keep payload v2. Existing profile collections are left untouched. Their active markers are never imported. Backups containing overlays use archive v2 and include Origin, snapshots, working state and activation. Restore into a vault without existing overlays. If a separate process changes the vault, a stale writer refuses to save. Lock and unlock to reload the latest state before retrying.
+
+Unlock requires sufficient `RLIMIT_MEMLOCK` for the dedicated master-key page. If key protection fails the vault stays locked.
+
+See [ADR-0013](../adr/0013-persistent-credential-overlays.md).
 
 ---
 

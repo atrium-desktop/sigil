@@ -1,9 +1,9 @@
-//! End-to-end tests for `sigil profile` over a real private D-Bus session.
+//! End-to-end tests for `sigil overlay` over a real private D-Bus session.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::process::{ChildStdout, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sigil_dbus_secrets::SecretStruct;
 use sigil_tests::{begin, daemon::message, daemon::Daemon, TEST_PASSWORD};
@@ -17,7 +17,7 @@ const IFACE_COLLECTION: &str = "org.freedesktop.Secret.Collection";
 const IFACE_ITEM: &str = "org.freedesktop.Secret.Item";
 
 /// Reads from a child process's stdout until `needle` is observed (eliminates
-/// timing-dependent sleeps before mutating the vault during `profile record`).
+/// timing-dependent sleeps before mutating the vault during `overlay capture`).
 async fn wait_for_stdout(
     mut stdout: ChildStdout,
     needle: &'static str,
@@ -44,7 +44,7 @@ async fn wait_for_stdout(
         }),
     )
     .await
-    .expect("timed out waiting for profile record prompt")
+    .expect("timed out waiting for overlay capture prompt")
     .expect("stdout reader task panicked")
 }
 
@@ -126,9 +126,9 @@ async fn get_login_secret(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn profile_record_use_syncback_list_show_delete_e2e() {
-    let _t = begin("e2e::profile::profile_record_use_syncback_list_show_delete_e2e");
-    let Some(daemon) = Daemon::builder("e2e-profile")
+async fn overlay_capture_refresh_conflict_and_delete() {
+    let _t = begin("e2e::overlay::overlay_capture_refresh_conflict_and_delete");
+    let Some(daemon) = Daemon::builder("e2e-overlay")
         .unlocked_with(TEST_PASSWORD)
         .start()
     else {
@@ -164,14 +164,14 @@ async fn profile_record_use_syncback_list_show_delete_e2e() {
     let lbl: String = item_proxy.get_property("Label").await.unwrap();
     assert_eq!(lbl, "Password for 'antigravity' on 'gemini'");
 
-    // Start `sigil profile record agy-personal --save-previous agy-work --yes` with piped stdin.
+    // Start `sigil overlay capture agy-personal --save-previous agy-work --yes` with piped stdin.
     let mut child = Command::new(sigil_test_support::workspace::binary("sigil"))
         .env_clear()
         .env("DBUS_SESSION_BUS_ADDRESS", daemon.bus_address())
         .env("RUST_LOG", "off")
         .args([
-            "profile",
-            "record",
+            "overlay",
+            "capture",
             "agy-personal",
             "--save-previous",
             "agy-work",
@@ -181,11 +181,11 @@ async fn profile_record_use_syncback_list_show_delete_e2e() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn sigil profile record");
+        .expect("spawn sigil overlay capture");
 
     // Wait deterministically for the baseline snapshot prompt before mutating.
     let child_stdout = child.stdout.take().expect("piped stdout");
-    let (mut child_stdout, stdout_prefix) = wait_for_stdout(
+    let (child_stdout, stdout_prefix) = wait_for_stdout(
         child_stdout,
         "Perform your login now",
         Duration::from_secs(5),
@@ -202,7 +202,13 @@ async fn profile_record_use_syncback_list_show_delete_e2e() {
     )
     .await;
 
-    // Press Enter to finish recording and compute diff.
+    // Activity must be visible before Enter, without exposing labels or values.
+    let (mut child_stdout, activity) =
+        wait_for_stdout(child_stdout, "1 changed", Duration::from_secs(5)).await;
+    assert!(!activity.contains("TOP_SECRET"));
+    assert!(!activity.contains("antigravity"));
+    let stdout_prefix = stdout_prefix + &activity;
+    // Press Enter to finish capture and compute diff.
     {
         let stdin = child.stdin.as_mut().unwrap();
         stdin.write_all(b"\n").unwrap();
@@ -224,99 +230,114 @@ async fn profile_record_use_syncback_list_show_delete_e2e() {
     let rec_stderr = String::from_utf8_lossy(&stderr_bytes);
     assert!(
         rec_status.success(),
-        "record failed: stdout={rec_stdout} stderr={rec_stderr}"
+        "capture failed: stdout={rec_stdout} stderr={rec_stderr}"
     );
     assert!(rec_stdout.contains("agy-personal"), "{rec_stdout}");
     assert!(rec_stdout.contains("agy-work"), "{rec_stdout}");
     assert!(!rec_stdout.contains("TOP_SECRET_TOKEN_A"));
     assert!(!rec_stdout.contains("TOP_SECRET_TOKEN_B"));
 
-    // `sigil profile list` shows agy-personal active and agy-work inactive.
-    let list_out = daemon.cli(&["profile", "list"]);
-    assert!(list_out.status.success(), "{list_out:?}");
-    let list_stdout = String::from_utf8_lossy(&list_out.stdout);
-    assert!(list_stdout.contains("* agy-personal"), "{list_stdout}");
-    assert!(list_stdout.contains("  agy-work"), "{list_stdout}");
-    assert!(!list_stdout.contains("TOP_SECRET_TOKEN"));
-
-    // `sigil profile show` prints metadata & fingerprint, never plaintext.
-    let show_out = daemon.cli(&["profile", "show", "agy-work"]);
-    assert!(show_out.status.success(), "{show_out:?}");
-    let show_stdout = String::from_utf8_lossy(&show_out.stdout);
-    assert!(show_stdout.contains("service=gemini, username=antigravity"));
-    assert!(show_stdout.contains("sha256:"));
-    assert!(!show_stdout.contains("TOP_SECRET_TOKEN"));
-
-    // Simulate in-place OAuth token refresh while agy-personal is active.
+    let run = |args: &[&str]| {
+        let out = daemon.cli(args);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let list = run(&["overlay", "list"]);
+    assert!(list
+        .lines()
+        .any(|l| l.starts_with("agy-personal") && l.contains("enabled")));
+    assert!(list
+        .lines()
+        .any(|l| l.starts_with("agy-work") && l.contains("disabled")));
+    let show = run(&["overlay", "show", "agy-personal"]);
+    assert!(show.contains("service=gemini, username=antigravity"));
+    assert!(!show.contains("TOP_SECRET"));
+    assert!(!daemon
+        .cli(&["overlay", "enable", "agy-work"])
+        .status
+        .success());
+    assert!(!daemon
+        .cli(&[
+            "overlay",
+            "capture",
+            "agy-personal",
+            "-y",
+            "--",
+            "/bin/true"
+        ])
+        .status
+        .success());
     put_login_secret(
         &conn,
         &session,
-        "Password for 'antigravity' on 'gemini'",
+        "new label",
         "gemini",
         "antigravity",
-        b"TOP_SECRET_TOKEN_B_REFRESHED",
+        b"refreshed",
     )
     .await;
-
-    // Dry run shows sync-back without modifying live vault.
-    let dry_out = daemon.cli(&["profile", "use", "agy-work", "--dry-run"]);
-    assert!(dry_out.status.success(), "{dry_out:?}");
-    let dry_stdout = String::from_utf8_lossy(&dry_out.stdout);
-    assert!(dry_stdout.contains("Sync-back"), "{dry_stdout}");
+    run(&["overlay", "enable", "agy-personal"]);
+    assert_eq!(run(&["overlay", "show", "agy-personal"]), show);
     assert_eq!(
         get_login_secret(&conn, &session, "gemini", "antigravity")
             .await
-            .as_deref(),
-        Some(&b"TOP_SECRET_TOKEN_B_REFRESHED"[..])
+            .unwrap(),
+        b"refreshed"
     );
-
-    // Switch to agy-work -> syncs refreshed token back to agy-personal and applies A.
-    let use_work = daemon.cli(&["profile", "use", "agy-work"]);
-    assert!(use_work.status.success(), "{use_work:?}");
+    run(&["overlay", "disable", "agy-personal"]);
     assert_eq!(
         get_login_secret(&conn, &session, "gemini", "antigravity")
             .await
-            .as_deref(),
-        Some(&b"TOP_SECRET_TOKEN_A"[..])
+            .unwrap(),
+        b"TOP_SECRET_TOKEN_A"
     );
-
-    // Switch back to agy-personal -> must restore the REFRESHED token!
-    let use_personal = daemon.cli(&["profile", "use", "agy-personal"]);
-    assert!(use_personal.status.success(), "{use_personal:?}");
+    put_login_secret(
+        &conn,
+        &session,
+        "Origin",
+        "gemini",
+        "antigravity",
+        b"origin-update",
+    )
+    .await;
+    run(&["overlay", "enable", "agy-personal"]);
     assert_eq!(
         get_login_secret(&conn, &session, "gemini", "antigravity")
             .await
-            .as_deref(),
-        Some(&b"TOP_SECRET_TOKEN_B_REFRESHED"[..])
+            .unwrap(),
+        b"refreshed"
     );
-
-    // Delete agy-work -> removes profile without touching live agy-personal secret.
-    let del_out = daemon.cli(&["profile", "delete", "agy-work"]);
-    assert!(del_out.status.success(), "{del_out:?}");
+    run(&["overlay", "delete", "agy-personal"]);
     assert_eq!(
         get_login_secret(&conn, &session, "gemini", "antigravity")
             .await
-            .as_deref(),
-        Some(&b"TOP_SECRET_TOKEN_B_REFRESHED"[..])
+            .unwrap(),
+        b"origin-update"
     );
-
-    // Locking vault causes `sigil profile list` to fail cleanly with VaultLocked message.
-    assert!(daemon.cli(&["lock"]).status.success());
-    let locked_list = daemon.cli(&["profile", "list"]);
-    assert!(!locked_list.status.success());
-    let locked_stderr = String::from_utf8_lossy(&locked_list.stderr);
-    assert!(locked_stderr.contains("locked"), "{locked_stderr}");
+    assert!(!daemon
+        .cli(&["overlay", "show", "agy-personal"])
+        .status
+        .success());
+    run(&["overlay", "enable", "agy-work"]);
+    assert_eq!(
+        get_login_secret(&conn, &session, "gemini", "antigravity")
+            .await
+            .unwrap(),
+        b"TOP_SECRET_TOKEN_A"
+    );
+    run(&["lock"]);
+    assert!(!daemon.cli(&["overlay", "list"]).status.success());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn profile_persists_across_daemon_restart_and_post_boot_unlock() {
-    let _t = begin("e2e::profile::profile_persists_across_daemon_restart_and_post_boot_unlock");
-    let shared_dir = sigil_test_support::TestDir::new("e2e-profile-restart");
+async fn overlay_persists_across_daemon_restart_and_post_boot_unlock() {
+    let _t = begin("e2e::overlay::overlay_persists_across_daemon_restart_and_post_boot_unlock");
+    let shared_dir = sigil_test_support::TestDir::new("e2e-overlay-restart");
     let vault_dir = shared_dir.subdir("vault");
 
-    // Boot daemon #1 unlocked and record two profiles.
+    // Boot daemon #1 unlocked and capture two overlays.
     {
-        let Some(daemon1) = Daemon::builder("e2e-profile-d1")
+        let Some(daemon1) = Daemon::builder("e2e-overlay-d1")
             .data_dir(vault_dir.clone())
             .unlocked_with(TEST_PASSWORD)
             .start()
@@ -344,8 +365,8 @@ async fn profile_persists_across_daemon_restart_and_post_boot_unlock() {
             .env("DBUS_SESSION_BUS_ADDRESS", daemon1.bus_address())
             .env("RUST_LOG", "off")
             .args([
-                "profile",
-                "record",
+                "overlay",
+                "capture",
                 "agy-personal",
                 "--save-previous",
                 "agy-work",
@@ -355,7 +376,7 @@ async fn profile_persists_across_daemon_restart_and_post_boot_unlock() {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("spawn record");
+            .expect("spawn capture");
 
         let child_stdout = child.stdout.take().expect("piped stdout");
         let (mut child_stdout, _prefix) = wait_for_stdout(
@@ -392,14 +413,23 @@ async fn profile_persists_across_daemon_restart_and_post_boot_unlock() {
         .unwrap();
         assert!(
             status.success(),
-            "record failed: stdout={rest} stderr={}",
+            "capture failed: stdout={rest} stderr={}",
             String::from_utf8_lossy(&err_bytes)
         );
+        put_login_secret(
+            &conn,
+            &session,
+            "updated",
+            "gemini",
+            "antigravity",
+            b"runtime-update",
+        )
+        .await;
         // Drop daemon1 -> kills daemon #1 cleanly.
     }
 
     // Boot daemon #2 against the SAME vault_dir, initially LOCKED (real systemd/PAM boot path).
-    let Some(daemon2) = Daemon::builder("e2e-profile-d2")
+    let Some(daemon2) = Daemon::builder("e2e-overlay-d2")
         .data_dir(vault_dir)
         .start()
     else {
@@ -410,13 +440,13 @@ async fn profile_persists_across_daemon_restart_and_post_boot_unlock() {
     });
 
     // While freshly-restarted daemon #2 is still LOCKED, every read/write
-    // `sigil profile` command must report VaultLocked — never "No credential
-    // profiles saved" or "not found".
+    // `sigil overlay` command must report VaultLocked — never "No credential
+    // overlays saved" or "not found".
     for args in [
-        &["profile", "list"][..],
-        &["profile", "show", "agy-work"][..],
-        &["profile", "use", "agy-work"][..],
-        &["profile", "delete", "agy-work"][..],
+        &["overlay", "list"][..],
+        &["overlay", "show", "agy-work"][..],
+        &["overlay", "enable", "agy-work"][..],
+        &["overlay", "delete", "agy-work"][..],
     ] {
         let out = daemon2.cli(args);
         assert!(
@@ -432,8 +462,7 @@ async fn profile_persists_across_daemon_restart_and_post_boot_unlock() {
     }
 
     // Open a long-lived D-Bus client session BEFORE unlocking to verify that
-    // reactive post-unlock object registration exposes `sigil_profiles` and its
-    // items without requiring a fresh `OpenSession` call.
+    // post-unlock reads see the enabled view without an additional OpenSession.
     let conn2 = connect_bus(daemon2.bus_address()).await;
     let session2 = open_plain_session(&conn2).await;
 
@@ -441,62 +470,192 @@ async fn profile_persists_across_daemon_restart_and_post_boot_unlock() {
     let unlock = daemon2.cli(&["unlock", "--password", TEST_PASSWORD]);
     assert!(unlock.status.success(), "{unlock:?}");
 
-    // Using ONLY the pre-unlock `conn2` (no new OpenSession), wait briefly for
-    // the reactive unlock watcher to register `sigil_profiles` and verify its
-    // `Label` and `Items` are immediately addressable on ObjectServer.
-    let svc2 = zbus::Proxy::new(&conn2, SERVICE, SERVICE_PATH, IFACE_SERVICE)
-        .await
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut found_profiles_col = false;
-    while Instant::now() < deadline {
-        let cols: Vec<OwnedObjectPath> = svc2.get_property("Collections").await.unwrap();
-        for col_path in cols {
-            if col_path.as_str() == LOGIN_PATH {
-                continue;
-            }
-            let col_proxy = zbus::Proxy::new(&conn2, SERVICE, col_path.as_str(), IFACE_COLLECTION)
-                .await
-                .unwrap();
-            if let Ok(label) = col_proxy.get_property::<String>("Label").await {
-                if label == "sigil_profiles" {
-                    let items: Vec<OwnedObjectPath> =
-                        col_proxy.get_property("Items").await.unwrap();
-                    assert!(!items.is_empty());
-                    let item_proxy =
-                        zbus::Proxy::new(&conn2, SERVICE, items[0].as_str(), IFACE_ITEM)
-                            .await
-                            .unwrap();
-                    let _item_label: String = item_proxy.get_property("Label").await.unwrap();
-                    found_profiles_col = true;
-                    break;
-                }
-            }
-        }
-        if found_profiles_col {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert!(
-        found_profiles_col,
-        "sigil_profiles collection and its items were not registered on ObjectServer after IPC unlock"
-    );
-
-    // `sigil profile list` and `sigil profile use` must find `sigil_profiles` cleanly across restart!
-    let list = daemon2.cli(&["profile", "list"]);
-    assert!(list.status.success(), "{list:?}");
-    let list_out = String::from_utf8_lossy(&list.stdout);
-    assert!(list_out.contains("* agy-personal"), "{list_out}");
-    assert!(list_out.contains("  agy-work"), "{list_out}");
-
-    let switch = daemon2.cli(&["profile", "use", "agy-work"]);
-    assert!(switch.status.success(), "{switch:?}");
-
     assert_eq!(
         get_login_secret(&conn2, &session2, "gemini", "antigravity")
             .await
-            .as_deref(),
-        Some(&b"RESTART_TOKEN_WORK"[..])
+            .unwrap(),
+        b"runtime-update"
     );
+    let list = daemon2.cli(&["overlay", "list"]);
+    assert!(list.status.success(), "{list:?}");
+    assert!(String::from_utf8_lossy(&list.stdout)
+        .lines()
+        .any(|l| l.contains("agy-personal") && l.contains("enabled")));
+    assert!(daemon2
+        .cli(&["overlay", "disable", "agy-personal"])
+        .status
+        .success());
+    assert_eq!(
+        get_login_secret(&conn2, &session2, "gemini", "antigravity")
+            .await
+            .unwrap(),
+        b"RESTART_TOKEN_WORK"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn capture_reviews_net_changes_and_restores_both_directions() {
+    let _t = begin("e2e::overlay::capture_reviews_net_changes_and_restores_both_directions");
+    let Some(daemon) = Daemon::builder("capture-review")
+        .unlocked_with(TEST_PASSWORD)
+        .start()
+    else {
+        return;
+    };
+    daemon.wait_for_event("D-Bus registration", Duration::from_secs(5), |e| {
+        message(e).contains("registered on D-Bus")
+    });
+    let conn = connect_bus(daemon.bus_address()).await;
+    let session = open_plain_session(&conn).await;
+    put_login_secret(&conn, &session, "old", "demo", "a", b"old-value").await;
+    let col = zbus::Proxy::new(&conn, SERVICE, LOGIN_PATH, IFACE_COLLECTION)
+        .await
+        .unwrap();
+    let items: Vec<OwnedObjectPath> = col.get_property("Items").await.unwrap();
+    let old = zbus::Proxy::new(&conn, SERVICE, items[0].as_str(), IFACE_ITEM)
+        .await
+        .unwrap();
+
+    let mut child = Command::new(sigil_test_support::workspace::binary("sigil"))
+        .env_clear()
+        .env("DBUS_SESSION_BUS_ADDRESS", daemon.bus_address())
+        .args([
+            "overlay",
+            "capture",
+            "next",
+            "--save-previous",
+            "prior",
+            "--restore",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let timeout = Duration::from_secs(5);
+    let (stdout, _) = wait_for_stdout(
+        child.stdout.take().unwrap(),
+        "Listening for collection",
+        timeout,
+    )
+    .await;
+    let _: OwnedObjectPath = old.call("Delete", &()).await.unwrap();
+    let (stdout, _) = wait_for_stdout(stdout, "1 deleted", timeout).await;
+    put_login_secret(&conn, &session, "new", "demo", "b", b"new-value").await;
+    let (stdout, _) = wait_for_stdout(stdout, "1 created", timeout).await;
+    put_login_secret(&conn, &session, "unrelated", "other", "c", b"other-value").await;
+    let (stdout, _) = wait_for_stdout(stdout, "2 created", timeout).await;
+    child.stdout = Some(stdout);
+    // Canonical attributes put both demo items before the unrelated item.
+    child.stdin.take().unwrap().write_all(b"\n1,2\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let summary = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        summary.contains("2 added · 0 modified · 1 removed"),
+        "{summary}"
+    );
+    assert!(!summary.contains("-value"));
+    let check = |name: &str| {
+        let output = daemon.cli(&["overlay", "enable", name]);
+        assert!(output.status.success(), "{output:?}");
+    };
+    for state in ["restored", "next", "prior"] {
+        if state == "prior" {
+            assert!(daemon.cli(&["overlay", "disable", "next"]).status.success());
+        }
+        if state != "restored" {
+            check(state);
+        }
+        let a = get_login_secret(&conn, &session, "demo", "a").await;
+        let b = get_login_secret(&conn, &session, "demo", "b").await;
+        assert_eq!(a.as_deref(), (state != "next").then_some(&b"old-value"[..]));
+        assert_eq!(b.as_deref(), (state == "next").then_some(&b"new-value"[..]));
+        assert_eq!(
+            get_login_secret(&conn, &session, "other", "c")
+                .await
+                .unwrap(),
+            b"other-value"
+        );
+    }
+    let show = daemon.cli(&["overlay", "show", "next"]);
+    assert!(String::from_utf8_lossy(&show.stdout).contains("[absent]"));
+}
+
+#[tokio::test]
+async fn capture_cancel_and_wrapped_noop_leave_no_overlay() {
+    let _t = begin("e2e::overlay::capture_cancel_and_wrapped_noop_leave_no_overlay");
+    let Some(daemon) = Daemon::builder("capture-cancel")
+        .unlocked_with(TEST_PASSWORD)
+        .start()
+    else {
+        return;
+    };
+    daemon.wait_for_event("D-Bus registration", Duration::from_secs(5), |e| {
+        message(e).contains("registered on D-Bus")
+    });
+    let eof = daemon.cli(&["overlay", "capture", "cancelled"]);
+    assert!(!eof.status.success());
+    let output = daemon.cli(&[
+        "overlay",
+        "capture",
+        "nothing",
+        "-y",
+        "--",
+        "/bin/true",
+        "private-argument",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("No net credential changes"));
+    assert!(!stdout.contains("private-argument"));
+    assert!(!daemon
+        .cli(&["overlay", "show", "cancelled"])
+        .status
+        .success());
+    assert!(!daemon.cli(&["overlay", "show", "nothing"]).status.success());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_is_peer_bound_and_cannot_cross_unlock() {
+    let _t = begin("e2e::overlay::review_is_peer_bound_and_cannot_cross_unlock");
+    let Some(daemon) = Daemon::builder("overlay-owner")
+        .unlocked_with(TEST_PASSWORD)
+        .start()
+    else {
+        return;
+    };
+    daemon.wait_for_event("D-Bus registration", Duration::from_secs(5), |e| {
+        message(e).contains("registered on D-Bus")
+    });
+    let owner = connect_bus(daemon.bus_address()).await;
+    let other = connect_bus(daemon.bus_address()).await;
+    let path = "/org/atrium/Sigil/Overlay";
+    let iface = "org.atrium.Sigil.Overlay1";
+    let control = zbus::Proxy::new(&owner, SERVICE, path, iface)
+        .await
+        .unwrap();
+    let stranger = zbus::Proxy::new(&other, SERVICE, path, iface)
+        .await
+        .unwrap();
+    let _: (u32, u32) = control
+        .call("Begin", &("login", "review", ""))
+        .await
+        .unwrap();
+    let review: zbus::Result<(String, u32)> = stranger.call("Review", &()).await;
+    assert!(review.is_err());
+    let commit: zbus::Result<()> = stranger.call("Commit", &(vec![0u32], false)).await;
+    assert!(commit.is_err());
+    let _: (String, u32) = control.call("Review", &()).await.unwrap();
+    assert!(daemon.cli(&["lock"]).status.success());
+    assert!(daemon
+        .cli(&["unlock", "--password", TEST_PASSWORD])
+        .status
+        .success());
+    let stale: zbus::Result<(String, u32)> = control.call("Review", &()).await;
+    assert!(stale.is_err());
+    let _: (u32, u32) = stranger
+        .call("Begin", &("login", "fresh", ""))
+        .await
+        .unwrap();
 }

@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Breaking changes
+- Vaults with overlays now require payload v3 readers. Existing v2 vaults remain readable. Stop older writers before upgrading.
+- Master-key page protection is mandatory. Unlock reports an error when the page cannot be pinned. Whole-process memory locking is reserved for unlimited lock budgets.
+- Replaced the profile commands with `sigil overlay capture|enable|disable|list|show|delete`. Update both the daemon and CLI. There are no compatibility aliases. Legacy collections are preserved without automatic conversion.
+- Activation persists in the encrypted vault. Independent working copies retain changes without modifying the captured snapshot or Origin. Backups with overlays require the new archive reader.
+- Ambiguous Secret Service replacements now fail without deleting duplicates. Manual capture reports live item event counts and reviews the final selection on Enter.
+
 ## [1.4.6] - 2026-12-18
 
 ### Changed

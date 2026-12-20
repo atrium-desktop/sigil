@@ -26,7 +26,7 @@ tests/                        package `sigil-tests` (the only crate outside crat
                               recovery_key, secret_service/{collection_item_lifecycle,
                               create_item_replace, get_secret_wire, prompt_lifecycle,
                               session_lifecycle}
-  e2e/                        cli, idle_wait, profile, secret_service, live (ignored)
+  e2e/                        cli, idle_wait, overlay, secret_service, live (ignored)
 crates/sigil-test-support/    generic helpers, no Sigil dependency (usable by unit tests)
 .config/nextest.toml          hard timeouts, setup script that builds `sigil`
 ```

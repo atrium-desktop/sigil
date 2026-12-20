@@ -1,3 +1,4 @@
+pub use state::overlay::{Capture, ChangeKind, OverlayInfo, OverlayMap, ReviewItem};
 pub mod state;
 
 pub use state::{CollectionRecord, ItemMetadata, ItemRecord, SigilService};

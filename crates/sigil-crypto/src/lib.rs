@@ -77,7 +77,7 @@ mod tests {
     #[test]
     fn test_locked_key_box() {
         let key = MasterKey::generate();
-        let key_box = LockedKeyBox::new(&key);
+        let key_box = LockedKeyBox::try_new(&key).unwrap();
 
         key_box.expose_key(|slice| {
             assert_eq!(slice, key.as_bytes());

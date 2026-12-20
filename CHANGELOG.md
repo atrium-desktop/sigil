@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.4.7] - 2026-12-20
+
 ### Breaking changes
 - Vaults with overlays now require payload v3 readers. Existing v2 vaults remain readable. Stop older writers before upgrading.
 - Master-key page protection is mandatory. Unlock reports an error when the page cannot be pinned. Whole-process memory locking is reserved for unlimited lock budgets.

@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.4.9] - 2026-12-20
+
 ### Added
 - Start with empty Secret Service collections using `sigil overlay capture work --clean`. All clients share this temporary view. Only selected items in the capture collection can be saved.
 - Inspect direct overlap by shared item with `sigil overlay list --conflicts`.

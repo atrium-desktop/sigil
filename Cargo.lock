@@ -1190,7 +1190,7 @@ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "sigil"
-version = "1.4.9"
+version = "1.4.10"
 dependencies = [
  "clap",
  "dialoguer",
@@ -1216,7 +1216,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-client"
-version = "1.4.9"
+version = "1.4.10"
 dependencies = [
  "sigil-ipc",
  "thiserror",
@@ -1225,7 +1225,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-crypto"
-version = "1.4.9"
+version = "1.4.10"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -1242,7 +1242,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-dbus-secrets"
-version = "1.4.9"
+version = "1.4.10"
 dependencies = [
  "aes",
  "cbc",
@@ -1263,7 +1263,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-ipc"
-version = "1.4.9"
+version = "1.4.10"
 dependencies = [
  "libc",
  "sigil-types",
@@ -1274,7 +1274,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-ipc-server"
-version = "1.4.9"
+version = "1.4.10"
 dependencies = [
  "libc",
  "sigil-client",
@@ -1288,7 +1288,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-pam"
-version = "1.4.9"
+version = "1.4.10"
 dependencies = [
  "libc",
  "pamsm",
@@ -1298,7 +1298,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-prompter"
-version = "1.4.9"
+version = "1.4.10"
 dependencies = [
  "clap",
  "libc",
@@ -1310,7 +1310,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-test-support"
-version = "1.4.9"
+version = "1.4.10"
 dependencies = [
  "libc",
  "tempfile",
@@ -1320,7 +1320,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-tests"
-version = "1.4.9"
+version = "1.4.10"
 dependencies = [
  "futures-util",
  "libc",
@@ -1339,7 +1339,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-types"
-version = "1.4.9"
+version = "1.4.10"
 dependencies = [
  "serde",
  "zeroize",
@@ -1347,7 +1347,7 @@ dependencies = [
 
 [[package]]
 name = "sigil-vault"
-version = "1.4.9"
+version = "1.4.10"
 dependencies = [
  "libc",
  "rand",

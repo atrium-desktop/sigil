@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.4.10] - 2026-12-22
+
+### Changed
+- **Suspend-Bound Default Vault Eviction (`sigil`, ADR-0014)**: `Manager.PrepareForSleep(true)` always zeroizes in-memory keys and locks the vault before releasing the sleep inhibitor, while screen locks (`Session.Lock` / `Session.LockedHint`) no longer evict keys by default so background services can keep refreshing credentials. Pass `--lock-on-screen-lock` (or `SIGIL_LOCK_ON_SCREEN_LOCK=true`) to opt in to immediate eviction on screen lock.
+- **Lock-Screen & Sleep Prompt Suppression (`sigil`, `sigil-ipc-server`, `sigil-dbus-secrets`, ADR-0014)**: `PrompterCoordinator` now observes logind `screen_locked || sleeping` state, fast-failing interactive unlock requests while suppressed and terminating any in-flight `sigil-prompter` on lock or sleep so background clients receive immediate D-Bus `Prompt.Completed(dismissed=true, [])` or Native IPC `Locked` responses instead of hanging behind a locked screen.
+- **Idempotent `pam_sigil` Fast-Path (`sigil-pam`, ADR-0014)**: `pam_sigil.so` checks `GetLockStatus` before sending `UnlockWithPassword`, skipping redundant Argon2id derivation when the vault is already `Unlocked`.
+
+### Build
+- Upgraded Optics pin from `v0.0.113` to `v0.0.118` in `Cargo.toml`, `.github/workflows/ci.yml`, and `.github/workflows/release.yml`, and updated `sigil-prompter` to use `Application::request_frame()`, `Application::post(...)`, and pre-fold `Application::builder(...).on_event(...)` bare-`Escape` interception.
+
+### Testing
+- Added unit and integration tests for lock-screen/sleep prompt suppression (`tests/integration/secret_service/prompt_lifecycle.rs`, `sigil-ipc-server`, `sigil`), idempotent PAM unlock (`sigil-pam`), and pre-fold `Escape` interception (`sigil-prompter`).
+
+### Documentation
+- Added ADR-0014 (`docs/adr/0014-suspend-bound-eviction-and-lock-screen-prompt-suppression.md`) and updated `README.md`, `SECURITY.md`, and `docs/` for suspend-bound eviction, `--lock-on-screen-lock`, and prompt suppression.
+
 ## [1.4.9] - 2026-12-20
 
 ### Added

@@ -3,7 +3,7 @@
 //! Keeps `sigil-prompter` pure-sync (zero Tokio dependency) while ensuring
 //! Argon2id key derivation never stalls the Optics render/event thread.
 
-use optics_app::window;
+use optics_app::Application;
 use sigil_client::{ClientError, SigilSyncClient};
 use sigil_types::{LockState, SecretString};
 use std::path::PathBuf;
@@ -154,8 +154,8 @@ pub fn spawn_action(
             drop(action);
             let _ = spawn_tx.send(outcome);
             // Wake the event loop so the UI picks up the outcome immediately.
-            let _ = window::post_to_main_thread(|| {
-                window::request_animation_frame();
+            let _ = Application::post(|| {
+                Application::request_frame();
             });
         })
     {

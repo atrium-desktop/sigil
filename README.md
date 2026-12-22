@@ -8,7 +8,7 @@ It provides a transparent, zero-touch credential lifecycle matching macOS Keycha
 - **Zero-Touch Provisioning**: Initialized automatically on first user login via PAM — no manual setup required (with optional `sigil` CLI subcommands for diagnostics, recovery, backups, and credential overlays).
 - **Envelope Multi-Slot Storage**: 256-bit CSPRNG `VolumeKey` protects bulk data; user passwords wrap the key in independent slots (`vault.slots/`).
 - **Race-Free Socket Activation**: Managed via `sigil.socket` on `%t/sigil/native.sock`. Eliminates cold-boot timing races.
-- **Away-from-Desk Memory Zeroization**: Monitored via systemd-logind (`Session.Lock`, `Session.LockedHint`, `PrepareForSleep`) to instantly wipe keys in RAM using `zeroize::Zeroize`.
+- **Suspend-Bound Memory Zeroization & Lock-Screen Prompt Suppression**: Monitored via systemd-logind (`PrepareForSleep` with a `delay` inhibitor always wipes keys in RAM via `zeroize::Zeroize` before suspend; `Session.Lock` / `Unlock` / `LockedHint` suppress interactive prompts behind the lock screen and optionally evict keys via `--lock-on-screen-lock`).
 - **Self-Healing Password Synchronization**: Catches `passwd` changes via `pam_sm_chauthtok` to atomically re-encrypt Slot 0. Administrator resets automatically trigger self-healing recovery prompts on next access.
 
 ---
@@ -158,7 +158,7 @@ busctl --user status org.freedesktop.secrets
 | **Slot Key Wrapping** | Argon2id (64 MiB RAM, 3 iterations, 4 lanes) |
 | **In-Transit Wire** | Diffie-Hellman Key Exchange (`dh-ietf1024-sha256-aes128-cbc-pkcs7`) |
 | **In-Memory Hardening** | `ZeroizeOnDrop`, `PR_SET_DUMPABLE = 0`, and `RLIMIT_CORE = 0` |
-| **Away-from-Desk Eviction** | Systemd-logind `Lock`, `LockedHint`, and `PrepareForSleep` zeroization |
+| **Suspend Eviction & Lock-Screen Suppression** | Systemd-logind `PrepareForSleep` zeroization (plus opt-in `--lock-on-screen-lock`) and `LockedHint` prompt suppression |
 | **IPC Isolation** | Kernel-level `SO_PEERCRED` UID equality and system account filtering |
 
 ---

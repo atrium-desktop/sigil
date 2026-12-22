@@ -43,10 +43,9 @@ With `pam_sigil.so` configured:
 1. **Initial Login**: Users entering their password at the display manager (Greetd / TTY) automatically provision and unlock their vault.
 2. **Lock Screen Dismissal**: When unlocking with `tessera-lock`, `swaylock`, or `hyprlock`, PAM re-transmits the password directly over the native socket in volatile memory.
 
-### Session-Bound Zeroization (Away-from-Desk)
-When your display locks or the system prepares to sleep:
-- `systemd-logind` broadcasts `org.freedesktop.login1.Session.Lock`, sets `Session.LockedHint` to `true`, or emits `Manager.PrepareForSleep(true)`.
-- `sigil` intercepts these signals and wipes the `VolumeKey` and decrypted caches using `zeroize::Zeroize`.
+### Suspend-Bound Zeroization & Lock-Screen Prompt Suppression
+- **System Suspend**: When the system prepares to sleep, `systemd-logind` emits `Manager.PrepareForSleep(true)` and `sigil` immediately wipes the `VolumeKey` and decrypted caches using `zeroize::Zeroize` before releasing its `delay` sleep inhibitor.
+- **Screen Lock**: By default, `sigil` keeps the vault unlocked across brief screen locks so background services keep refreshing credentials, while tracking `Session.Lock` / `Session.Unlock` / `Session.LockedHint` to fast-fail interactive prompts behind the lock screen. Pass `--lock-on-screen-lock` (`SIGIL_LOCK_ON_SCREEN_LOCK=true`) to also zeroize keys immediately on screen lock.
 
 ---
 

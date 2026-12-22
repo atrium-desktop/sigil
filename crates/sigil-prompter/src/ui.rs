@@ -5,10 +5,26 @@ use crate::state::{
 };
 use optics_app::ui::sys;
 use optics_app::ui::{
-    key, Align, AnnouncementPriority, Color, IconId, Insets, SegmentedControl, SegmentedItem,
-    Shadow, Style,
+    key, Align, AnnouncementPriority, Color, IconId, Insets, Response, SegmentedControl,
+    SegmentedItem, Shadow, Style, TextBuf,
 };
 use optics_app::{window, Application, Frame, Input};
+
+/// Pre-fold window event hook (ADR-0107): claim bare `Escape` before UI
+/// folds it into a focused text field.
+pub fn handle_window_event(
+    state: &mut PrompterState,
+    ev: &window::sys::optics_window_event,
+) -> bool {
+    if let Some(kp) = window::event::key_press(ev) {
+        if kp.key == key::ESCAPE && !kp.repeat && !kp.ctrl && !kp.alt && !kp.super_key {
+            state.should_close = true;
+            Application::quit();
+            return false;
+        }
+    }
+    true
+}
 
 /// Build one complete frame of the prompter UI.
 pub fn build(state: &mut PrompterState, frame: &mut Frame<'_>, input: &Input) {
@@ -21,22 +37,13 @@ pub fn build(state: &mut PrompterState, frame: &mut Frame<'_>, input: &Input) {
     }
 
     if needs_anim {
-        window::request_animation_frame();
+        Application::request_frame();
     }
 
-    // Global Escape cancels immediately; Return acts as a fallback submit when
-    // no text field currently owns focus (fields handle Return via `submit_on_enter`).
-    let mut fallback_return = false;
-    for ev in input.pressed_keys() {
-        if ev.key == key::ESCAPE {
-            state.should_close = true;
-            Application::quit();
-            return;
-        }
-        if ev.key == key::RETURN {
-            fallback_return = true;
-        }
-    }
+    // Return acts as a fallback submit when no text field currently owns focus
+    // (focused fields handle Return via `submit_on_enter`; global Escape is
+    // claimed pre-fold in `handle_window_event`).
+    let fallback_return = input.pressed_keys().any(|ev| ev.key == key::RETURN);
 
     flush_announcement(state, frame);
 
@@ -119,7 +126,7 @@ pub fn build(state: &mut PrompterState, frame: &mut Frame<'_>, input: &Input) {
     if trigger_submit || (fallback_return && !field_handled_return) {
         state.submit();
         if state.busy {
-            window::request_animation_frame();
+            Application::request_frame();
         }
         flush_announcement(state, frame);
     }
@@ -221,7 +228,7 @@ fn build_mode_switcher(state: &mut PrompterState, frame: &mut Frame<'_>) {
             PromptMode::UnlockPassword
         };
         state.set_mode(next);
-        window::request_animation_frame();
+        Application::request_frame();
     }
 }
 
@@ -320,7 +327,7 @@ fn build_form_card(
                             && state.new_password.as_str().is_empty()
                         {
                             state.focus_request = Some(FIELD_NEW_PASSWORD);
-                            window::request_animation_frame();
+                            Application::request_frame();
                         } else {
                             *trigger_submit = true;
                         }
@@ -395,7 +402,7 @@ fn build_form_card(
 fn build_secret_row(
     frame: &mut Frame<'_>,
     id: &str,
-    buf: &mut optics_app::ui::TextBuf,
+    buf: &mut TextBuf,
     placeholder: &str,
     leading_icon: IconId,
     reveal: &mut bool,
@@ -405,7 +412,7 @@ fn build_secret_row(
     busy: bool,
     error_highlight: bool,
     row_height: f32,
-) -> optics_app::ui::Response {
+) -> Response {
     let theme = frame.theme();
     let radius = theme.corner_radius();
     let (_, resp) = frame.row().gap(8.0).items_center().show(|frame| {
@@ -532,7 +539,7 @@ fn build_footer(
                 .clicked
             {
                 state.set_mode(PromptMode::UnlockPassword);
-                window::request_animation_frame();
+                Application::request_frame();
             }
         } else {
             frame

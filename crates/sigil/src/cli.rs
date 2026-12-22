@@ -49,6 +49,17 @@ pub struct Cli {
     #[arg(long = "password-file", value_name = "FILE")]
     pub password_file: Option<PathBuf>,
 
+    /// Also lock the vault (zeroize keys) when the screen locks, in addition to
+    /// system suspend. Disabled by default so background services (browsers,
+    /// CLI agents, sync daemons) can refresh credentials while the screen is
+    /// locked; system suspend (`PrepareForSleep`) always locks the vault.
+    #[arg(
+        long = "lock-on-screen-lock",
+        env = "SIGIL_LOCK_ON_SCREEN_LOCK",
+        default_value_t = false
+    )]
+    pub lock_on_screen_lock: bool,
+
     /// Increase logging verbosity (-v for debug, -vv for trace)
     #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
     pub verbose: u8,
@@ -287,6 +298,10 @@ mod tests {
         let cli0 = Cli::try_parse_from(["sigil"]).unwrap();
         assert_eq!(cli0.verbose, 0);
         assert!(!cli0.quiet);
+        assert!(!cli0.lock_on_screen_lock);
+
+        let cli_lock = Cli::try_parse_from(["sigil", "--lock-on-screen-lock"]).unwrap();
+        assert!(cli_lock.lock_on_screen_lock);
 
         let cli1 = Cli::try_parse_from(["sigil", "-v"]).unwrap();
         assert_eq!(cli1.verbose, 1);

@@ -12,7 +12,7 @@ Historically, desktop credential management forced a trade-off between user fric
 2. **Envelope Multi-Slot Storage**: The vault payload is encrypted by a dedicated, immutable 256-bit `VolumeKey`, which is sealed into independent key slots (system login password, recovery paper key, TPM2 enclaves). Password changes are instant $O(1)$ operations and completely isolated from application secret stability.
 3. **Decrypt-on-Demand & Zero Plaintext Resident Memory**: Plaintext secrets are never bulk-loaded into process memory. Credentials are decrypted on the stack strictly when queried and zeroized immediately upon transmission.
 4. **Race-Free Socket Activation**: Managed via systemd user socket activation (`sigil.socket`), eliminating chicken-and-egg timing races between PAM and daemon startup.
-5. **Session-Bound Key Eviction & Zero-Allocation IPC**: Symmetric logind monitoring clears sensitive keys on screen lock (`Session.Lock` / `LockedHint`) and system sleep (`PrepareForSleep`). Native IPC utilizes fixed-size stack buffers (`sigil-wire-v2`) eliminating heap fragmentation.
+5. **Suspend-Bound Key Eviction & Zero-Allocation IPC**: Logind monitoring clears sensitive keys before system sleep (`PrepareForSleep` with a `delay` inhibitor, plus opt-in `--lock-on-screen-lock`) and tracks `Session.Lock` / `Session.Unlock` / `LockedHint` to suppress interactive prompts behind the lock screen. Native IPC utilizes fixed-size stack buffers (`sigil-wire-v2`) eliminating heap fragmentation.
 
 ```text
                       Native Desktop Apps                         Sandboxed Flatpak / Snap Apps
@@ -115,5 +115,5 @@ Pluggable Authentication Module (`pam_sigil.so`):
 ### `sigil` (Layer 4)
 Host daemon assembly:
 - Enforces process hardening: `PR_SET_DUMPABLE = 0`, `RLIMIT_CORE = 0`, and opportunistic `mlockall`.
-- Subscribes to `org.freedesktop.login1` signals (`Session.Lock`, `Session.LockedHint`, `Manager.PrepareForSleep`) to instantly wipe master keys in memory.
+- Subscribes to `org.freedesktop.login1` signals (`Manager.PrepareForSleep` to always wipe master keys before suspend, and `Session.Lock` / `Session.Unlock` / `Session.LockedHint` to suppress lock-screen prompts and optionally evict keys under `--lock-on-screen-lock`).
 - Binds `sigil-ipc-server` and `sigil-dbus-secrets` to `SigilService`.

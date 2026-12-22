@@ -109,7 +109,7 @@ When you enter your password to dismiss the screen lock, `pam_sigil.so` transmit
 - **System Accounts Bypassed**: Accounts with `UID < 1000` or `UID == 65534` (e.g. `systemd-coredump`, `cron`, `nobody`) are skipped immediately without socket access.
 - **Kernel UID Isolation & PAM Authorization**: Every IPC connection is verified via `SO_PEERCRED`. Only the target user (`ucred.uid == my_uid`) and authorized system login hosts (root / UID 0 executing PAM) can access the native socket; cross-user access is strictly denied.
 - **Transient Memory Zeroization**: PAM stashed credentials carry cryptographic memory zeroization callbacks and are immediately wiped after `open_session`.
-- **Session Eviction**: When the user locks the workstation or the system prepares for sleep, `sigil` intercepts logind's `Session.Lock`, `Session.LockedHint`, and `Manager.PrepareForSleep` events and immediately zeroes out `VolumeKey` and all cached decrypted secrets in RAM.
+- **Suspend Eviction & Lock-Screen Prompt Suppression**: When the system prepares for sleep (`Manager.PrepareForSleep(true)`), `sigil` immediately zeroes out `VolumeKey` and all cached decrypted secrets in RAM before releasing its sleep inhibitor. Screen-lock signals (`Session.Lock` / `Session.Unlock` / `Session.LockedHint`) suppress interactive unlock prompts behind the lock screen and optionally evict keys when `--lock-on-screen-lock` is enabled.
 
 ---
 

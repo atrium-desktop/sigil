@@ -28,7 +28,7 @@ Under the modern zero-friction envelope architecture (ADR-0002), `sigil` operate
 - C23 compiler (`clang >= 19` for Optics `#embed`)
 - PAM development headers (`pam-devel` on Fedora/Arch; `libpam0g-dev` on Debian/Ubuntu)
 - `pkg-config`, `meson`, `ninja`
-- `slangc` and `spirv-tools` (`spirv-val`) when building Optics shaders from source via `optics-sc`
+- `slangc` and `spirv-tools` (`spirv-val`) when building Optics from source (internal shader compilation)
 - Wayland / Vulkan / font / systemd client development libraries (for `sigil-prompter` static Optics linking; see `.github/workflows/release.yml`)
 - Optics (`liboptics_*.a` archives for canonical static builds, or set `OPTICS_DYNAMIC=1` to link system shared libraries)
 

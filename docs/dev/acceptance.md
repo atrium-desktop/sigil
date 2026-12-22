@@ -96,7 +96,7 @@ It answers: **Can an authentic user install, launch, configure, and operate `sig
 | **SC-02** | Initialized vault | Launch `sigil` | Daemon stays in `Locked` state awaiting PAM / CLI / prompter unlock | [ ] |
 | **SC-03** | Vault is locked | Run `sigil unlock` | Prompts for password, unblocks, `sigil status` becomes `Unlocked` | [ ] |
 | **SC-04** | Running daemon with secrets | Change OS password (`passwd`) or run `sigil recover` | Atomically re-seals `vault.slots/slot-0.{kdf,enc}` in $O(1)$; secrets in `vault.data` remain intact | [ ] |
-| **SC-05** | Screen locks or system suspends | `loginctl lock-session` | Master key and in-memory secret ciphertexts zeroized (locked search index metadata retained per ADR-0011), `sigil status` becomes `Locked` | [ ] |
+| **SC-05** | System suspends (or screen locks with `--lock-on-screen-lock`) | Trigger suspend (`systemctl suspend`) or `loginctl lock-session` under `--lock-on-screen-lock` | Master key and in-memory secret ciphertexts zeroized (locked search index metadata retained per ADR-0011), `sigil status` becomes `Locked`; under default policy, plain `loginctl lock-session` keeps vault `Unlocked` while suppressing interactive prompts behind the lock screen (ADR-0014) | [ ] |
 | **SC-06** | Third-party UID process | Connect to `native.sock` | Rejected with `AccessDenied` | [ ] |
 | **SC-07** | Daemon running | Inspect process hardening | `PR_GET_DUMPABLE == 0`, `RLIMIT_CORE == 0`, `sigil doctor` passes | [ ] |
 

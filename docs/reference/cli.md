@@ -26,6 +26,7 @@ sigil [OPTIONS] [COMMAND]
 | `--socket-path <PATH>` | `-s` | `SIGIL_SOCKET_PATH` | `$XDG_RUNTIME_DIR/sigil/native.sock` | Custom path to the native IPC Unix domain socket. |
 | `--password <PASSWORD>` | | `SIGIL_PASSWORD` | *(None)* | Headless vault unlock password for automated testing/CI environments. |
 | `--password-file <FILE>`| | *(None)* | *(None)* | Read headless vault unlock password from a file. |
+| `--lock-on-screen-lock` | | `SIGIL_LOCK_ON_SCREEN_LOCK` | `false` | Also zeroize keys and lock the vault when the screen locks (in addition to system suspend). Disabled by default so background services continue refreshing credentials while the screen is locked; `PrepareForSleep` always locks the vault. |
 | `--verbose` | `-v` | *(None)* | `info` level | Increase logging verbosity (`-v` for `debug`, `-vv` for `trace`). |
 | `--quiet` | `-q` | *(None)* | `info` level | Suppress non-error log messages (restricts output to `error`). Conflicts with `--verbose`. |
 

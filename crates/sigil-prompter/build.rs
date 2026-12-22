@@ -13,6 +13,5 @@
 //! `scripts/check-optics-link.sh --expect static`.
 
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
     optics_build::relay_rpaths(&["DEP_OPTICS_APP_RS_RPATHS"], false);
 }

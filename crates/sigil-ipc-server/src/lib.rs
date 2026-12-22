@@ -1765,4 +1765,82 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
+
+    /// ADR-0014 guardrail (`[INV-LIFE-03]`): when the graphical session is
+    /// locked, Native IPC `GetApplicationSecret` must immediately return
+    /// `IpcResponse::Locked` without spawning `sigil-prompter` behind the lock
+    /// screen.
+    #[tokio::test]
+    async fn test_session_locked_native_ipc_fast_fails_without_spawning_prompter() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "sigil_ipc_session_locked_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let vault_dir = temp_dir.join("vault");
+        let sock_path = temp_dir.join("native.sock");
+        let spawn_marker = temp_dir.join("should_not_spawn.flag");
+
+        let store = FileVaultStore::new(&vault_dir);
+        store.initialize_with_password("test-pass").unwrap();
+        let service = SigilService::new(store);
+        assert!(service.is_locked().await);
+
+        let script = format!("#!/bin/sh\ntouch {}\nsleep 30\n", spawn_marker.display());
+        let fake_prompter = write_script(&temp_dir, "locked-prompter.sh", &script);
+        let (_lock_tx, lock_rx) = tokio::sync::watch::channel(true);
+        let coordinator: Arc<dyn UnlockCoordinator> = Arc::new(
+            PrompterCoordinator::new(
+                Some(sock_path.clone()),
+                InteractiveUnlockConfig {
+                    enabled: true,
+                    prompter_bin: Some(fake_prompter),
+                    require_display: false,
+                    timeout: Duration::from_secs(30),
+                },
+            )
+            .with_session_lock_rx(lock_rx),
+        );
+
+        let server =
+            NativeIpcServer::new(sock_path.clone(), service).with_prompter_coordinator(coordinator);
+        tokio::spawn(async move {
+            let _ = server.run().await;
+        });
+        wait_for_socket(&sock_path).await;
+
+        let started = Instant::now();
+        let mut stream = UnixStream::connect(&sock_path).await.unwrap();
+        write_request(
+            &mut stream,
+            &IpcRequest::GetApplicationSecret {
+                namespace: PORTAL_SECRET_NAMESPACE.into(),
+                subject: "com.google.Chrome".into(),
+                purpose: "master-secret".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let resp = tokio::time::timeout(Duration::from_secs(2), read_response(&mut stream))
+            .await
+            .expect("locked session must fast-fail without timing out")
+            .unwrap();
+        assert!(
+            matches!(resp, IpcResponse::Locked),
+            "[INV-LIFE-03] expected IpcResponse::Locked, got {resp:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "locked session Native IPC must fast-fail (took {:?})",
+            started.elapsed()
+        );
+        assert!(
+            !spawn_marker.exists(),
+            "[INV-LIFE-03] sigil-prompter must NOT be spawned while session is locked"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
 }

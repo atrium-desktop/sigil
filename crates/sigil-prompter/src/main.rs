@@ -78,6 +78,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let state = Rc::new(RefCell::new(initial_state));
+    let event_state = Rc::clone(&state);
     let start_state = Rc::clone(&state);
     let stop_state = Rc::clone(&state);
 
@@ -87,6 +88,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .devtools(DevtoolsMode::Env);
 
     Application::builder(config)
+        .on_event(move |ev| ui::handle_window_event(&mut event_state.borrow_mut(), ev))
         .on_start(move |host| {
             window::window_set_min_size(bounds.min.0, bounds.min.1);
             window::window_set_max_size(bounds.max.0, bounds.max.1);
@@ -435,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn return_and_escape_keys_behave_correctly() {
+    fn return_key_fallback_submits_on_press_only() {
         let mut ui_ctx = headless_ui();
         let backend = Arc::new(MockBackend::new());
         let mut state = PrompterState::new(backend, PromptMode::UnlockPassword);
@@ -456,12 +458,6 @@ mod tests {
             Some("Password cannot be empty.")
         );
         assert_eq!(state.pending_announcement, None);
-
-        // Escape closes without submitting.
-        let mut escape = input();
-        escape.push_key(key::ESCAPE, true, false);
-        run_frame(&mut ui_ctx, &mut state, &escape);
-        assert!(state.should_close);
     }
 
     #[test]
@@ -482,6 +478,7 @@ mod tests {
         let bounds = initial_mode.window_bounds();
         let (init_w, init_h) = bounds.initial;
         let state = Rc::new(RefCell::new(PrompterState::new(backend, initial_mode)));
+        let event_state = Rc::clone(&state);
         let start_state = Rc::clone(&state);
         let stop_state = Rc::clone(&state);
         let build_state = Rc::clone(&state);
@@ -493,6 +490,7 @@ mod tests {
             .size(init_w, init_h);
 
         let app = HeadlessApp::builder(config, HeadlessConfig::cpu())
+            .on_event(move |ev| ui::handle_window_event(&mut event_state.borrow_mut(), ev))
             .on_start(move |host| {
                 let mut ui_ctx = host.ui();
                 ui_ctx.set_panic_on_duplicate_id(true);
@@ -600,6 +598,17 @@ mod tests {
     fn headless_app_escape_key_quits_without_calling_backend() {
         let backend = Arc::new(MockBackend::new());
         let (mut app, state) = start_headless_prompter(backend.clone(), PromptMode::UnlockPassword);
+
+        // Focus the text field and type partial input to verify pre-fold
+        // `on_event` interception claims bare Escape even while a field has focus.
+        app.type_into_role(A11yRole::TextField, "partial-pass")
+            .expect("type partial password");
+
+        // Modified Escape chords must not cancel the dialog.
+        app.press_key(key::ESCAPE, window::sys::OPTICS_WINDOW_MOD_CTRL)
+            .expect("press Ctrl+Escape");
+        assert!(!state.borrow().should_close);
+        assert!(!app.is_closed());
 
         app.press_key(key::ESCAPE, 0).expect("press Escape");
 

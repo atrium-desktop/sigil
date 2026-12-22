@@ -569,17 +569,25 @@ async fn run(mut cli: Cli) -> Result<ExitCode, Box<dyn Error>> {
         }
     }
 
+    // Track live graphical session lock state from logind (`LockedHint` /
+    // `Session.Lock` / `Session.Unlock`) so `PrompterCoordinator` never spawns
+    // `sigil-prompter` behind the lock screen.
+    let (session_locked_tx, session_locked_rx) = tokio::sync::watch::channel(false);
+
     // Create one shared interactive prompter coordinator so concurrent unlock
     // requests from both Native IPC (Secret Portal) and D-Bus Secret Service
     // share a single `sigil-prompter` window and a shared crash cooldown.
     let socket_path = cli.resolve_socket_path();
-    let prompter_coordinator: Arc<dyn UnlockCoordinator> = Arc::new(PrompterCoordinator::new(
-        Some(socket_path.clone()),
-        InteractiveUnlockConfig {
-            enabled: true,
-            ..Default::default()
-        },
-    ));
+    let prompter_coordinator: Arc<dyn UnlockCoordinator> = Arc::new(
+        PrompterCoordinator::new(
+            Some(socket_path.clone()),
+            InteractiveUnlockConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        )
+        .with_session_lock_rx(session_locked_rx),
+    );
 
     // Spawn Native IPC server with interactive unlock prompting and strict
     // portal peer authorization enabled (ADR-0009).
@@ -592,8 +600,10 @@ async fn run(mut cli: Cli) -> Result<ExitCode, Box<dyn Error>> {
         server.run().await
     });
 
-    // Spawn logind lock listener
-    logind::spawn_lock_listener(service.clone());
+    // Spawn logind lifecycle listener (always locks on sleep; optionally locks
+    // on screen lock when `--lock-on-screen-lock` is enabled; always tracks
+    // `session_locked_tx` for prompt suppression).
+    logind::spawn_lock_listener(service.clone(), session_locked_tx, cli.lock_on_screen_lock);
 
     // Setup Secret Service D-Bus interface
     let secret_service =

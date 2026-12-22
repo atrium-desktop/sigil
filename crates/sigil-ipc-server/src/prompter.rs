@@ -191,6 +191,7 @@ fn increment_nonzero(counter: &AtomicUsize) -> bool {
 pub struct PrompterCoordinator {
     socket_path: Option<PathBuf>,
     config: InteractiveUnlockConfig,
+    session_locked: Option<watch::Receiver<bool>>,
     flight: Arc<StdMutex<Option<Arc<SharedFlight>>>>,
     last_prompter_failure: Arc<StdMutex<Option<Instant>>>,
 }
@@ -200,9 +201,24 @@ impl PrompterCoordinator {
         Self {
             socket_path,
             config,
+            session_locked: None,
             flight: Arc::new(StdMutex::new(None)),
             last_prompter_failure: Arc::new(StdMutex::new(None)),
         }
+    }
+
+    /// Attach a live session-lock watcher (driven by logind `LockedHint` /
+    /// `Session.Lock` / `Session.Unlock`). When `true`, interactive unlock
+    /// requests immediately return [`UnlockOutcome::Unavailable`] without
+    /// spawning `sigil-prompter` behind the lock screen, and any already-open
+    /// prompter is terminated immediately if the session becomes locked.
+    pub fn with_session_lock_rx(mut self, rx: watch::Receiver<bool>) -> Self {
+        self.session_locked = Some(rx);
+        self
+    }
+
+    fn is_session_locked(&self) -> bool {
+        self.session_locked.as_ref().is_some_and(|rx| *rx.borrow())
     }
 
     fn in_crash_cooldown(&self) -> bool {
@@ -232,6 +248,13 @@ impl PrompterCoordinator {
         }
         if !service.is_locked().await {
             return Some(UnlockOutcome::Unlocked);
+        }
+        if self.is_session_locked() {
+            debug!(
+                "Interactive unlock skipped: graphical session is locked \
+                 (refusing to spawn sigil-prompter behind lock screen)"
+            );
+            return Some(UnlockOutcome::Unavailable);
         }
         if self.in_crash_cooldown() {
             warn!(
@@ -317,13 +340,14 @@ impl PrompterCoordinator {
         let flight_ref = Arc::clone(&flight);
         let socket_path = self.socket_path.clone();
         let timeout = self.config.timeout;
+        let session_locked_rx = self.session_locked.clone();
         let flight_id = NEXT_FLIGHT_ID.fetch_add(1, Ordering::Relaxed);
         let flight_span = tracing::info_span!("unlock.flight", flight = flight_id);
 
         tokio::spawn(
             async move {
                 let started = Instant::now();
-                let outcome = run_single_flight_prompter(
+                let outcome = run_single_flight_prompter(PrompterFlight {
                     service,
                     socket_path,
                     prompter_bin,
@@ -331,7 +355,8 @@ impl PrompterCoordinator {
                     window_id,
                     timeout,
                     cancel_rx,
-                )
+                    session_locked_rx,
+                })
                 .await;
 
                 {
@@ -388,20 +413,38 @@ async fn wait_flight_result(rx: &mut watch::Receiver<Option<UnlockOutcome>>) -> 
     }
 }
 
-async fn run_single_flight_prompter(
+struct PrompterFlight {
     service: SigilService,
     socket_path: Option<PathBuf>,
     prompter_bin: PathBuf,
     discovered_wayland: Option<std::ffi::OsString>,
     window_id: Option<String>,
     timeout: Duration,
-    mut cancel_rx: watch::Receiver<bool>,
-) -> UnlockOutcome {
+    cancel_rx: watch::Receiver<bool>,
+    session_locked_rx: Option<watch::Receiver<bool>>,
+}
+
+async fn run_single_flight_prompter(flight: PrompterFlight) -> UnlockOutcome {
+    let PrompterFlight {
+        service,
+        socket_path,
+        prompter_bin,
+        discovered_wayland,
+        window_id,
+        timeout,
+        cancel_rx,
+        mut session_locked_rx,
+    } = flight;
+    let mut cancel_rx = cancel_rx;
     if !service.is_locked().await {
         return UnlockOutcome::Unlocked;
     }
     if *cancel_rx.borrow() {
         return UnlockOutcome::Cancelled;
+    }
+    if session_locked_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+        debug!("Session locked before prompter spawn; aborting interactive unlock");
+        return UnlockOutcome::Unavailable;
     }
 
     info!(
@@ -436,12 +479,19 @@ async fn run_single_flight_prompter(
     let start = Instant::now();
     let mut unlocked = false;
     let mut prompter_failed = false;
+    let mut session_locked_aborted = false;
     let mut reason = "timeout";
 
     while start.elapsed() < timeout {
         if *cancel_rx.borrow() {
             debug!("All interactive unlock waiters disconnected; terminating sigil-prompter");
             reason = "all_waiters_disconnected";
+            break;
+        }
+        if session_locked_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+            info!("Session became locked while sigil-prompter was open; terminating prompter");
+            session_locked_aborted = true;
+            reason = "session_locked";
             break;
         }
         if !service.is_locked().await {
@@ -476,13 +526,21 @@ async fn run_single_flight_prompter(
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_millis(50)) => {}
             _ = cancel_rx.changed() => {}
+            _ = async {
+                match session_locked_rx.as_mut() {
+                    Some(rx) => {
+                        let _ = rx.changed().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {}
         }
     }
 
     if !unlocked {
         let _ = child.kill().await;
         let _ = child.wait().await;
-        if !*cancel_rx.borrow() {
+        if !*cancel_rx.borrow() && !session_locked_aborted {
             unlocked = !service.is_locked().await;
         }
     } else {
@@ -511,14 +569,133 @@ async fn run_single_flight_prompter(
         reason,
         unlocked,
         prompter_failed,
+        session_locked_aborted,
         waited_ms = start.elapsed().as_millis() as u64,
         "interactive unlock wait ended"
     );
     if unlocked {
         UnlockOutcome::Unlocked
+    } else if session_locked_aborted {
+        UnlockOutcome::Unavailable
     } else if prompter_failed {
         UnlockOutcome::PrompterFailed
     } else {
         UnlockOutcome::Cancelled
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sigil_vault::FileVaultStore;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let unique = format!(
+                "sigil-prompter-test-{label}-{}-{}",
+                std::process::id(),
+                NEXT_FLIGHT_ID.fetch_add(1, Ordering::Relaxed)
+            );
+            let path = std::env::temp_dir().join(unique);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn session_locked_fast_fails_without_spawning_prompter() {
+        let dir = TempDir::new("fast-fail");
+        let store = FileVaultStore::new(dir.path());
+        let service = SigilService::new(store);
+        let (_tx, rx) = watch::channel(true);
+
+        // Point prompter_bin at a real binary: if the coordinator tried to
+        // spawn it, it would block for 30s; we assert sub-200ms return and
+        // UnlockOutcome::Unavailable while require_display = false.
+        let coordinator = PrompterCoordinator::new(
+            None,
+            InteractiveUnlockConfig {
+                enabled: true,
+                prompter_bin: Some(PathBuf::from("/bin/sleep")),
+                require_display: false,
+                timeout: Duration::from_secs(30),
+            },
+        )
+        .with_session_lock_rx(rx);
+
+        let started = Instant::now();
+        let outcome = coordinator
+            .wait_for_unlock_with(&service, None, std::future::pending())
+            .await;
+        assert_eq!(outcome, Some(UnlockOutcome::Unavailable));
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "locked session must fast-fail immediately"
+        );
+    }
+
+    #[tokio::test]
+    async fn session_locking_mid_flight_aborts_prompter_immediately() {
+        let dir = TempDir::new("mid-flight");
+        let store = FileVaultStore::new(dir.path());
+        let service = SigilService::new(store);
+        let (tx, rx) = watch::channel(false);
+
+        // Spawn a benign long-lived script that simulates an open prompter window.
+        let script = dir.path().join("fake-prompter.sh");
+        std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let coordinator = Arc::new(
+            PrompterCoordinator::new(
+                None,
+                InteractiveUnlockConfig {
+                    enabled: true,
+                    prompter_bin: Some(script),
+                    require_display: false,
+                    timeout: Duration::from_secs(30),
+                },
+            )
+            .with_session_lock_rx(rx),
+        );
+
+        let coord_clone = Arc::clone(&coordinator);
+        let svc_clone = service.clone();
+        let waiter = tokio::spawn(async move {
+            coord_clone
+                .wait_for_unlock_with(&svc_clone, None, std::future::pending())
+                .await
+        });
+
+        // Give the prompter a moment to start, then lock the session.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let lock_sent = Instant::now();
+        tx.send(true).unwrap();
+
+        let outcome = tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("prompter should abort promptly on session lock")
+            .unwrap();
+        assert_eq!(outcome, Some(UnlockOutcome::Unavailable));
+        assert!(
+            lock_sent.elapsed() < Duration::from_secs(1),
+            "mid-flight prompter must terminate immediately when session locks"
+        );
     }
 }

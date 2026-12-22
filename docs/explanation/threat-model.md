@@ -60,13 +60,13 @@ This threat model defines the assets, trust boundaries, attacker capabilities, p
 - **Defense**: `vault.data` is encrypted with XChaCha20-Poly1305 using a 256-bit `VolumeKey`. The `VolumeKey` is sealed in `slot-0.enc` via Argon2id (64 MiB RAM, 3 iterations, 4 lanes). Without the user's password or emergency recovery key, brute-force attacks against the ciphertext are computationally intractable.
 - **Envelope Benefit**: The volume key never appears on disk in plaintext (no `vault.key`).
 
-### Away-from-Desk / Cold-Boot Memory Sniffing (Locked Screen)
-- **Defense**: When the screen is locked, `systemd-logind` broadcasts `org.freedesktop.login1.Session.Lock`. `sigil` instantly zeroizes the `VolumeKey` and wipes all decrypted memory caches.
-- **Result**: While the user is away, the system state in memory is cryptographically equivalent to a freshly booted, locked machine.
+### Suspend / Cold-Boot Memory Sniffing
+- **Defense**: When the system prepares for sleep, `systemd-logind` emits `Manager.PrepareForSleep(true)` (held by `sigil`'s `delay` sleep inhibitor). `sigil` instantly zeroizes the `VolumeKey` and wipes all decrypted memory caches before suspend proceeds. Deployments that also require immediate eviction on screen lock (at the expense of pausing background credential refreshes) can enable `--lock-on-screen-lock` (`SIGIL_LOCK_ON_SCREEN_LOCK=true`).
+- **Result**: While the machine is suspended (or screen-locked under `--lock-on-screen-lock`), memory state is cryptographically equivalent to a freshly booted, locked machine.
 
-### Screen Lock, Suspend & Multi-Tenant Snooping
+### Suspend, Lock-Screen & Multi-Tenant Isolation
 - **Defense**:
-  1. `sigil` monitors `Session.Lock`, `Session.LockedHint`, and `Manager.PrepareForSleep`. On screen lock or suspend, keys are immediately purged from RAM.
+  1. `sigil` monitors `Manager.PrepareForSleep` (always zeroizing keys before suspend) and `Session.Lock` / `Session.Unlock` / `Session.LockedHint` (suppressing interactive unlock prompts while locked, and optionally zeroizing keys when `--lock-on-screen-lock` is enabled).
   2. IPC sockets reside in `/run/user/<uid>/` (mode `0700`).
   3. The daemon verifies `SO_PEERCRED` on every IPC connection, blocking any cross-user attempts with immediate termination.
   4. System accounts (`uid < 1000`) are bypassed by `pam_sigil.so`.

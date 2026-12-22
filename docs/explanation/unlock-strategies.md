@@ -17,11 +17,11 @@ Users interact with exactly one credential: their **system login passphrase**. T
                                           │
        ┌──────────────────────────────────┼──────────────────────────────────┐
        ▼                                  ▼                                  ▼
-[1. First Login Provisioning]    [2. Daily Unlock & Wakeup]      [3. Away-from-Desk Protection]
-New machine or user created      Display manager / lock screen   Screen locked / system sleep
-pam_sigil detects empty vault    pam_sigil passes token via IPC  logind sends Lock / LockedHint / PrepareForSleep
+[1. First Login Provisioning]    [2. Daily Unlock & Wakeup]      [3. Suspend Protection]
+New machine or user created      Display manager / lock screen   System sleep (or opt-in screen lock)
+pam_sigil detects empty vault    pam_sigil passes token via IPC  logind sends PrepareForSleep
 sigil auto-initializes Slot 0    sigil restores VolumeKey in RAM sigil immediately zeroes memory
-【Zero Config / Zero Popups】    【Transparent / Sub-second】    【Zero-Trace / Defense in Depth】
+【Zero Config / Zero Popups】    【Transparent / Sub-second】    【Zero-Trace / Background-Safe】
                                           ▲
                                           │ [4. Password Synchronization]
                                           │ User runs `passwd` or changes OS password
@@ -48,14 +48,12 @@ When a user logs into a freshly installed desktop (or a newly created user accou
 
 ### 2. Daily Unlock & Transparent Screen Wakeup
 1. **Boot / Cold Login**: The password entered at the display manager is passed directly over the native socket in volatile memory. The daemon restores the `VolumeKey` and loads collections. Web browsers, Git, and portals access secrets without prompting.
-2. **Lock Screen Dismissal**: When the user unlocks the screen (via `tessera-lock` or equivalent), the PAM stack triggers `pam_sigil.so` during `setcred`/`authenticate`. The `VolumeKey` is re-instantiated in memory before the desktop compositor renders.
+2. **Lock Screen Dismissal**: When the user unlocks the screen after system suspend (via `tessera-lock` or equivalent), the PAM stack triggers `pam_sigil.so` during `authenticate`/`setcred`. The `VolumeKey` is re-instantiated in memory before the desktop compositor renders. If the vault is already unlocked (e.g. a brief screen lock without suspend), `pam_sigil.so` observes `LockState::Unlocked` via `GetLockStatus` and returns immediately without redundant key derivation.
 
-### 3. Away-from-Desk Protection (Logind-Bound Zeroization)
-When the user steps away from their workstation:
-- Locking the screen broadcasts `org.freedesktop.login1.Session.Lock` or sets `Session.LockedHint` to `true`.
-- Suspending the machine broadcasts `org.freedesktop.login1.Manager.PrepareForSleep(true)`.
-- `sigil` intercepts these events and immediately triggers cryptographic zeroization (`zeroize::Zeroize`) on the `VolumeKey` and all decrypted in-memory items.
-- **Result**: Physical memory holds zero key material while the machine is locked or suspended, neutralizing cold-boot attacks and unauthorized local scripts. (VT switches without locking do not evict keys because returning to a graphical VT does not invoke PAM.)
+### 3. Suspend Protection & Lock-Screen Prompt Suppression (Logind-Bound Lifecycle)
+- **System Suspend (`PrepareForSleep(true)`)**: `sigil` holds a logind `delay` sleep inhibitor and immediately triggers cryptographic zeroization (`zeroize::Zeroize`) on the `VolumeKey` and all decrypted in-memory items before releasing the inhibitor. Physical memory holds zero key material while the machine is suspended, neutralizing cold-boot attacks.
+- **Screen Lock (`Session.Lock` / `Session.LockedHint`)**: By default, `sigil` keeps the vault unlocked across brief screen locks so background services (browsers, CLI agents, sync daemons) can continue refreshing credentials, while relying on idle-suspend (`PrepareForSleep`) to zeroize unattended machines. High-security deployments that prefer immediate eviction on screen lock can opt in via `--lock-on-screen-lock` (`SIGIL_LOCK_ON_SCREEN_LOCK=true`). (VT switches without locking never evict keys because returning to a graphical VT does not invoke PAM.)
+- **Lock-Screen Prompt Suppression**: Regardless of `--lock-on-screen-lock`, `sigil` tracks `Session.Lock`, `Session.Unlock`, and `Session.LockedHint` continuously. Whenever the graphical session is locked (such as the brief window after resume from suspend before the user finishes unlocking the lock screen), `PrompterCoordinator` immediately fast-fails interactive unlock requests without spawning `sigil-prompter` behind the lock screen, preventing background clients from hanging until their keyring timeout triggers a fallback circuit-breaker.
 
 ### 4. Password Rotation & Self-Healing
 

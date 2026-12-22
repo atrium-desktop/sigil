@@ -66,9 +66,9 @@ Sigil organizes its Cargo workspace into five concentric layers ([ADR-0006](../.
 - **Red-Line**: Password changes or unlock credential modifications must NEVER require re-encrypting stored secret items or modifying application secret stability.
 - **Enforcement**: The vault payload is encrypted with an independent 256-bit `VolumeKey`. Changing a password or rotating an unlock slot only re-encrypts the envelope key slot, executing in $O(1)$ time with zero risk to existing secrets ([ADR-0002](../../adr/0002-industrial-grade-zero-friction-desktop-lifecycle-and-envelope-vault.md)).
 
-### 2.5 Session-Bound Automatic Eviction
-- **Red-Line**: Master key material must NEVER remain resident in memory when the user locks their screen or suspends the system.
-- **Enforcement**: The daemon subscribes to `org.freedesktop.login1` signals (`Session.Lock`, `Session.LockedHint`, `Manager.PrepareForSleep`). The master key is immediately zeroized upon screen lock or suspend, requiring transparent PAM or prompter re-unlock on return.
+### 2.5 Suspend-Bound Automatic Eviction & Lock-Screen Prompt Suppression
+- **Red-Line**: Master key material must NEVER remain resident in memory across system suspend, and interactive unlock prompts must NEVER spawn or block behind a locked screen.
+- **Enforcement**: The daemon subscribes to `org.freedesktop.login1` signals (`Manager.PrepareForSleep` with a `delay` inhibitor, plus `Session.Lock`, `Session.Unlock`, and `Session.LockedHint`). The master key is always zeroized before suspend (and optionally on screen lock via `--lock-on-screen-lock`), while interactive prompts fast-fail whenever the graphical session is locked, requiring transparent PAM or post-unlock prompter re-unlock on return.
 
 ---
 

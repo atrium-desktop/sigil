@@ -112,7 +112,7 @@ Rust client library with dual APIs:
 ### `crates/sigil` (Layer 4)
 The host daemon binary:
 - **Process Hardening**: Explicitly disables core dumps and ptrace attachments (`PR_SET_DUMPABLE=0`, `RLIMIT_CORE=0`, `mlockall`).
-- **Lifecycle Integration**: Subscribes to `org.freedesktop.login1` signals (`Session.Lock`, `Session.LockedHint`, and `Manager.PrepareForSleep`) to instantly zeroize master keys upon screen lock or system suspend.
+- **Lifecycle Integration**: Subscribes to `org.freedesktop.login1` signals (`Manager.PrepareForSleep` with a `delay` inhibitor to always zeroize master keys before suspend, plus `Session.Lock`, `Session.Unlock`, and `Session.LockedHint` to suppress prompts behind the lock screen and optionally zeroize keys when `--lock-on-screen-lock` is enabled).
 - **Startup Coordination**: Mounts `sigil-ipc-server` and `sigil-dbus-secrets` over the unified `SigilService`.
 
 ### `crates/sigil-prompter` (Layer 4)
@@ -146,8 +146,8 @@ Pluggable Authentication Module (`pam_sigil.so`):
 4. Payload is encrypted with the client's negotiated D-Bus session key and returned.
 5. In-memory decrypted buffer implements `Zeroize` and is immediately cleared on drop.
 
-### 3.3 Session Lock & Seat Eviction
-1. User locks screen or system prepares for sleep (`Session.Lock` / `LockedHint` / `PrepareForSleep`).
-2. `sigil` daemon receives `org.freedesktop.login1` signal.
+### 3.3 Suspend Eviction & Lock-Screen Prompt Suppression
+1. System prepares for sleep (`PrepareForSleep(true)`) — or screen locks when `--lock-on-screen-lock` is enabled.
+2. `sigil` daemon receives the `org.freedesktop.login1` signal.
 3. Master `VolumeKey` and cached state are zeroized in memory. State transitions to `Locked`.
-4. Subsequent secret queries block or return locked errors until re-unlocked via PAM or prompter.
+4. While the graphical session is locked (`LockedHint == true`), interactive unlock requests fast-fail without spawning `sigil-prompter`; upon screen unlock, `pam_sigil.so` transparently restores the vault (or short-circuits in $O(1)$ if already unlocked).

@@ -166,6 +166,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (init_w, init_h) = bounds.initial;
 
     let state = Rc::new(RefCell::new(initial_state));
+    let event_state = Rc::clone(&state);
     let start_state = Rc::clone(&state);
     let stop_state = Rc::clone(&state);
     let auto_close = cli.auto_close_frames;
@@ -181,6 +182,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let force_light = cli.theme == ThemeArg::Light;
 
     Application::builder(config)
+        .on_event(move |ev| ui::handle_window_event(&mut event_state.borrow_mut(), ev))
         .on_start(move |host| {
             window::window_set_min_size(bounds.min.0, bounds.min.1);
             window::window_set_max_size(bounds.max.0, bounds.max.1);
@@ -207,7 +209,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if rendered_frames >= limit {
                     Application::quit();
                 } else {
-                    window::request_animation_frame();
+                    Application::request_frame();
                 }
             }
         })?;

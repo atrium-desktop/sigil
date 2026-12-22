@@ -1,6 +1,7 @@
 use pamsm::{pam_module, Pam, PamError, PamFlag, PamLibExt, PamServiceModule};
 use sigil_ipc::{
-    read_response_sync, socket_path_for_uid, write_request_sync, IpcRequest, SecretString,
+    read_response_sync, socket_path_for_uid, write_request_sync, IpcRequest, IpcResponse,
+    LockState, SecretString,
 };
 use std::ffi::{CStr, CString};
 use std::os::unix::net::UnixStream;
@@ -178,6 +179,38 @@ fn get_target_password(pamh: &Pam) -> Option<String> {
     None
 }
 
+/// Checks lock status on an open native IPC stream and sends
+/// `UnlockWithPassword` only when the vault is not already unlocked.
+///
+/// Returns `Some(resp)` if an unlock request was actually sent and answered,
+/// or `None` if the vault was already unlocked or an I/O error aborted the
+/// handshake cleanly (avoiding writing into a broken/desynchronized stream).
+fn unlock_on_stream(stream: &mut UnixStream, mut authtok: String) -> Option<IpcResponse> {
+    if write_request_sync(stream, &IpcRequest::GetLockStatus).is_err() {
+        authtok.zeroize();
+        return None;
+    }
+    match read_response_sync(stream) {
+        Ok(IpcResponse::LockStatus(LockState::Unlocked)) => {
+            authtok.zeroize();
+            return None;
+        }
+        Ok(IpcResponse::LockStatus(_)) => {}
+        _ => {
+            authtok.zeroize();
+            return None;
+        }
+    }
+
+    let req = IpcRequest::UnlockWithPassword {
+        password: SecretString::new(authtok),
+    };
+    if write_request_sync(stream, &req).is_err() {
+        return None;
+    }
+    read_response_sync(stream).ok()
+}
+
 /// Attempts to unlock the sigil vault by sending the password directly to the
 /// daemon's native Unix domain socket in volatile memory.
 fn unlock_via_socket(pamh: &Pam, wait: bool) -> PamError {
@@ -205,25 +238,19 @@ fn unlock_via_socket(pamh: &Pam, wait: bool) -> PamError {
         }
     };
 
-    let req = IpcRequest::UnlockWithPassword {
-        password: SecretString::new(authtok),
-    };
-
-    if write_request_sync(&mut stream, &req).is_ok() {
-        if let Ok(resp) = read_response_sync(&mut stream) {
-            match resp {
-                sigil_ipc::IpcResponse::Success => {
-                    log_pam(&format!("vault transparently unlocked for uid {}", uid));
-                }
-                sigil_ipc::IpcResponse::Desynced => {
-                    log_pam(&format!("vault credentials desynchronized for uid {}", uid));
-                }
-                other => {
-                    log_pam(&format!(
-                        "vault unlock response: {:?} for uid {}",
-                        other, uid
-                    ));
-                }
+    if let Some(resp) = unlock_on_stream(&mut stream, authtok) {
+        match resp {
+            IpcResponse::Success => {
+                log_pam(&format!("vault transparently unlocked for uid {}", uid));
+            }
+            IpcResponse::Desynced => {
+                log_pam(&format!("vault credentials desynchronized for uid {}", uid));
+            }
+            other => {
+                log_pam(&format!(
+                    "vault unlock response: {:?} for uid {}",
+                    other, uid
+                ));
             }
         }
     }
@@ -340,5 +367,51 @@ mod tests {
         assert!(!is_system_uid(1000));
         assert!(!is_system_uid(1001));
         assert!(!is_system_uid(2000));
+    }
+
+    #[test]
+    fn unlock_on_stream_skips_password_when_already_unlocked() {
+        use sigil_ipc::{read_request_sync, write_response_sync};
+
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let handle = std::thread::spawn(move || {
+            let req = read_request_sync(&mut server).unwrap();
+            assert!(matches!(req, IpcRequest::GetLockStatus));
+            write_response_sync(&mut server, &IpcResponse::LockStatus(LockState::Unlocked))
+                .unwrap();
+            // Client must close without sending UnlockWithPassword.
+            assert!(read_request_sync(&mut server).is_err());
+        });
+
+        let resp = unlock_on_stream(&mut client, "secret-pass".to_string());
+        drop(client);
+        assert!(resp.is_none());
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn unlock_on_stream_sends_password_when_locked() {
+        use sigil_ipc::{read_request_sync, write_response_sync};
+
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let handle = std::thread::spawn(move || {
+            let req1 = read_request_sync(&mut server).unwrap();
+            assert!(matches!(req1, IpcRequest::GetLockStatus));
+            write_response_sync(&mut server, &IpcResponse::LockStatus(LockState::Locked)).unwrap();
+
+            let req2 = read_request_sync(&mut server).unwrap();
+            match req2 {
+                IpcRequest::UnlockWithPassword { password } => {
+                    assert_eq!(password.as_str(), "secret-pass");
+                }
+                other => panic!("expected UnlockWithPassword, got {other:?}"),
+            }
+            write_response_sync(&mut server, &IpcResponse::Success).unwrap();
+        });
+
+        let resp = unlock_on_stream(&mut client, "secret-pass".to_string());
+        drop(client);
+        assert!(matches!(resp, Some(IpcResponse::Success)));
+        handle.join().unwrap();
     }
 }

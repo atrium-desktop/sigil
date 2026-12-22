@@ -304,3 +304,116 @@ async fn test_dbus_prompt_owner_isolation_and_disconnect_reaping() {
         "Reaped prompt must no longer be exported on ObjectServer"
     );
 }
+
+#[tokio::test]
+async fn test_dbus_prompt_fast_fails_when_session_locked() {
+    use sigil_ipc_server::{InteractiveUnlockConfig, PrompterCoordinator};
+    use sigil_vault::UnlockCoordinator;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let _t =
+        begin("secret_service::prompt_lifecycle::test_dbus_prompt_fast_fails_when_session_locked");
+    let Some(bus) = private_bus() else {
+        return;
+    };
+    let scratch = TestDir::new("prompt-locked-fast-fail");
+    let store = FileVaultStore::new(scratch.path().to_path_buf());
+    store.initialize_with_password("vault-pass-123").unwrap();
+    let service = SigilService::new(store);
+    assert!(service.is_locked().await);
+
+    let (_lock_tx, lock_rx) = tokio::sync::watch::channel(true);
+    let coordinator: Arc<dyn UnlockCoordinator> = Arc::new(
+        PrompterCoordinator::new(
+            None,
+            InteractiveUnlockConfig {
+                enabled: true,
+                prompter_bin: Some(PathBuf::from("/bin/sleep")),
+                require_display: false,
+                timeout: Duration::from_secs(30),
+            },
+        )
+        .with_session_lock_rx(lock_rx),
+    );
+
+    let secret_service =
+        SecretServiceDbus::new(service.clone()).with_prompter_coordinator(coordinator);
+    let bus_name = format!("com.example.SigilLockedPromptTest{}", std::process::id());
+    let service_path = "/org/freedesktop/secrets";
+
+    let _daemon_conn = zbus::connection::Builder::address(bus.address())
+        .unwrap()
+        .name(bus_name.as_str())
+        .unwrap()
+        .serve_at(service_path, secret_service)
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+
+    let client_conn = zbus::connection::Builder::address(bus.address())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+
+    let item_path = OwnedObjectPath::try_from("/org/freedesktop/secrets/collection/login").unwrap();
+    let reply = client_conn
+        .call_method(
+            Some(bus_name.as_str()),
+            service_path,
+            Some("org.freedesktop.Secret.Service"),
+            "Unlock",
+            &(vec![item_path],),
+        )
+        .await
+        .unwrap();
+    let (unlocked, prompt_path): (Vec<OwnedObjectPath>, OwnedObjectPath) =
+        reply.body().deserialize().unwrap();
+    assert!(unlocked.is_empty());
+    assert_ne!(prompt_path.as_str(), "/");
+
+    let prompt_proxy = zbus::Proxy::new(
+        &client_conn,
+        bus_name.as_str(),
+        prompt_path.as_str(),
+        "org.freedesktop.Secret.Prompt",
+    )
+    .await
+    .unwrap();
+    let mut signal_stream = prompt_proxy.receive_signal("Completed").await.unwrap();
+
+    let started = Instant::now();
+    client_conn
+        .call_method(
+            Some(bus_name.as_str()),
+            prompt_path.as_str(),
+            Some("org.freedesktop.Secret.Prompt"),
+            "Prompt",
+            &("",),
+        )
+        .await
+        .unwrap();
+
+    let signal_msg = tokio::time::timeout(Duration::from_secs(2), signal_stream.next())
+        .await
+        .expect("Locked session Prompt must emit Completed promptly without hanging")
+        .expect("Completed signal expected");
+    let (dismissed, result): (bool, OwnedValue) = signal_msg.body().deserialize().unwrap();
+    assert!(
+        dismissed,
+        "Prompt.Completed must report dismissed=true when session is locked"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "Locked session Prompt must fast-fail (took {:?})",
+        started.elapsed()
+    );
+    if let Value::Array(arr) = result.deref() {
+        assert!(arr.is_empty());
+    } else {
+        panic!("Result must be an array");
+    }
+}
